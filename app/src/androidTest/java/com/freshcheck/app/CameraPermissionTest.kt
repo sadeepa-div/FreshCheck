@@ -105,7 +105,7 @@ class CameraPermissionTest {
         compose.runOnIdle { assertEquals(0, registry.launches) }
         compose.onNodeWithText("Gallery").performScrollTo().assertIsEnabled().performClick()
         compose.runOnIdle { assertEquals(1, galleryClicks); assertEquals(0, registry.launches) }
-        compose.onNodeWithContentDescription("Capture produce image · camera integration pending").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Capture produce image · capture not available yet").assertIsNotEnabled()
     }
 
     @Test fun explicitRequestHandlesGrantWithoutEnablingUnimplementedCapture() {
@@ -119,7 +119,7 @@ class CameraPermissionTest {
         compose.onNodeWithText("Waiting for Android").assertIsNotEnabled()
         compose.runOnIdle { access.granted = true; registry.respond(true) }
         compose.onNodeWithText("Camera permission granted.", substring = true).assertExists()
-        compose.onNodeWithContentDescription("Capture produce image · camera integration pending").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Capture produce image · capture not available yet").assertIsNotEnabled()
         compose.runOnIdle { owner.resume(); assertEquals(1, registry.launches) }
     }
 

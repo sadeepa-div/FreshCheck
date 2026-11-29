@@ -8,19 +8,21 @@ enum class ScanMode(val label: String, val explanation: String) {
 /**
  * Member 2 owns camera lifecycle, permissions, image selection and inference.
  * Supply state and event callbacks to ScanScreen; render the actual preview in its preview slot.
- * Keep cameraReady false until a real controller is bound. Loading and errors are explicit.
+ * cameraReady describes visible preview streaming only, never photo capture readiness.
  */
 data class ScannerUiState(
     val cameraReady: Boolean = false,
     val isAnalyzing: Boolean = false,
     val error: String? = null,
     val selectedImageLabel: String? = null,
-    val result: AnalysisResult? = null
+    val result: AnalysisResult? = null,
+    val previewState: CameraPreviewState = CameraPreviewState.Inactive
 )
 data class ScannerActions(
     val onCapture: () -> Unit,
     val onSelectImage: () -> Unit,
-    val onClose: () -> Unit
+    val onClose: () -> Unit,
+    val onRetryPreview: () -> Unit = {}
 )
 
 /** Request identity belongs to the coordinator. Member 2 must echo it in completed work. */

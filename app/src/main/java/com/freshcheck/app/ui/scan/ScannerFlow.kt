@@ -14,7 +14,7 @@ import kotlinx.coroutines.delay
 import com.freshcheck.app.navigation.UiOperationResult
 
 /**
- * Explicit demo-only coordinator. Replace this adapter with Member 2's lifecycle-aware state owner.
+ * Live preview with a separately labelled demo analysis flow. Capture and inference remain pending.
  * Keep ScanScreen and AnalysisResultScreen stateless for real state and asynchronous callbacks.
  */
 @Composable
@@ -26,8 +26,17 @@ fun ScannerFlow(modeLabel: String, onMode: (String) -> Unit, onClose: () -> Unit
     onNewRequest: () -> Unit = {},
     onSubmit: (ScanSubmission, (UiOperationResult) -> Unit) -> Unit = { _, done -> done(UiOperationResult.Failed("Scan persistence integration pending. Nothing saved.")) }) {
     val mode = ScanMode.entries.firstOrNull { it.label == modeLabel } ?: ScanMode.BeforeBuying
-    val cameraPermission = rememberCameraPermissionHandler()
+    val cameraUi = LocalScannerCameraUi.current
+    val cameraPermission = cameraUi.permission()
     var stage by rememberSaveable { mutableStateOf("scanner") }
+    var leaving by remember { mutableStateOf(false) }
+    var previewState by remember { mutableStateOf<CameraPreviewState>(CameraPreviewState.Inactive) }
+    var previewRetryKey by remember { mutableIntStateOf(0) }
+    val previewActive = scannerPreviewActive(stage, providedResult != null, leaving)
+    val permissionGranted = cameraPermission.status == CameraPermissionStatus.Granted
+    val currentPreviewAllowed by rememberUpdatedState(previewActive && permissionGranted)
+    val displayPreview = scannerPreviewForDisplay(previewActive, permissionGranted, previewState)
+    val closeScanner = { leaving = true; onClose() }
     var conditionName by rememberSaveable { mutableStateOf(FreshnessCondition.Fresh.name) }
     var message by rememberSaveable { mutableStateOf<String?>(null) }
     val condition = FreshnessCondition.valueOf(conditionName)
@@ -38,15 +47,18 @@ fun ScannerFlow(modeLabel: String, onMode: (String) -> Unit, onClose: () -> Unit
     LaunchedEffect(stage) {
         if (stage == "loading") { delay(1400); stage = "result" }
     }
+    LaunchedEffect(previewActive, permissionGranted) {
+        if (!previewActive || !permissionGranted) previewState = CameraPreviewState.Inactive
+    }
     BackHandler {
         if (message != null) message = null
         else if (stage != "scanner") stage = "scanner"
-        else onClose()
+        else closeScanner()
     }
     AnimatedContent(providedResult != null || stage == "result", label = "Demo analysis result") { showResult ->
         if (showResult) Box(Modifier.fillMaxSize().safeDrawingPadding()) {
             AnalysisResultScreen(result, mode, ResultActions(
-                onScanAgain = { stage = "scanner"; onNewRequest() }, onHome = onHome,
+                onScanAgain = { previewState = CameraPreviewState.Inactive; stage = "scanner"; onNewRequest() }, onHome = onHome,
                 onSave = {
                     if (result.isDemo) message = "Inventory integration pending. This sample has not been saved."
                     else if (!saving) {
@@ -64,15 +76,42 @@ fun ScannerFlow(modeLabel: String, onMode: (String) -> Unit, onClose: () -> Unit
                 onReminder = { message = "Reminder integration pending. No reminder has been scheduled." }
             ), rescanFoodId = submission.rescanFoodId)
         } else ScanScreen(mode, { onMode(it.label) },
-            ScannerUiState(isAnalyzing = stage == "loading"),
-            ScannerActions({}, { message = "Gallery selection is not connected yet. No image was selected." }, onClose),
+            ScannerUiState(cameraReady = displayPreview == CameraPreviewState.Streaming,
+                isAnalyzing = stage == "loading", previewState = displayPreview),
+            ScannerActions({}, { message = "Gallery selection is not connected yet. No image was selected." }, closeScanner,
+                onRetryPreview = {
+                    previewState = CameraPreviewState.Initializing
+                    previewRetryKey++
+                }),
             condition, { conditionName = it.name },
-            onDemo = { stage = "loading" },
-            permissionContent = { CameraPermissionPanel(cameraPermission, enabled = stage != "loading") })
+            onDemo = { previewState = CameraPreviewState.Inactive; stage = "loading" },
+            permissionContent = { CameraPermissionPanel(cameraPermission, enabled = stage != "loading") },
+            preview = {
+                if (permissionGranted) cameraUi.Preview(previewActive, permissionGranted, previewRetryKey) { next ->
+                    previewState = if (currentPreviewAllowed) next else CameraPreviewState.Inactive
+                }
+            })
     }
     message?.let {
         AlertDialog(onDismissRequest = { message = null }, title = { Text("Coming soon") },
             text = { Text(it) }, confirmButton = { TextButton({ message = null }) { Text("Got it") } })
+    }
+}
+
+/** Internal UI boundary for deterministic Compose tests; production always delegates camera ownership. */
+internal interface ScannerCameraUi {
+    @Composable fun permission(): CameraPermissionHandler
+    @Composable fun Preview(active: Boolean, permissionGranted: Boolean, retryKey: Int,
+        onStateChanged: (CameraPreviewState) -> Unit)
+}
+
+internal val LocalScannerCameraUi = staticCompositionLocalOf<ScannerCameraUi> { AndroidScannerCameraUi }
+
+private object AndroidScannerCameraUi : ScannerCameraUi {
+    @Composable override fun permission() = rememberCameraPermissionHandler()
+    @Composable override fun Preview(active: Boolean, permissionGranted: Boolean, retryKey: Int,
+        onStateChanged: (CameraPreviewState) -> Unit) {
+        CameraPreview(active, permissionGranted, Modifier.fillMaxSize(), retryKey, onStateChanged = onStateChanged)
     }
 }
 @Preview(name = "Scanner · small portrait", widthDp = 320, heightDp = 720)

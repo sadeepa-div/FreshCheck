@@ -11,9 +11,12 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.freshcheck.app.ui.components.*
 import com.freshcheck.app.ui.result.*
@@ -28,6 +31,7 @@ fun ScanScreen(
     permissionContent: @Composable () -> Unit = {},
     preview: @Composable BoxScope.() -> Unit = {}
 ) {
+    val previewUi = scannerPreviewUi(state.previewState)
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
         .safeDrawingPadding().verticalScroll(rememberScrollState())
@@ -46,29 +50,38 @@ fun ScanScreen(
         AnimatedContent(mode, label = "Scan mode") { Text(it.explanation, style = MaterialTheme.typography.bodyMedium) }
         permissionContent()
         Box(Modifier.fillMaxWidth().heightIn(min = 300.dp).height(340.dp)
+            .clip(RoundedCornerShape(28.dp)).testTag("scanner-preview-frame")
             .background(Color(0xFF10291E), RoundedCornerShape(28.dp)), contentAlignment = Alignment.Center) {
             preview()
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                Text(if (state.cameraReady) "Position one item inside the frame" else "Camera integration pending",
+                Text(previewUi.title, Modifier.padding(horizontal = 12.dp), textAlign = TextAlign.Center,
                     color = Color.White, style = MaterialTheme.typography.labelLarge)
                 Box(Modifier.size(210.dp)) {
-                    if (!state.cameraReady) ProduceArt(Modifier.fillMaxSize().padding(24.dp))
+                    if (previewUi.showIllustration) ProduceArt(Modifier.fillMaxSize().padding(24.dp))
+                    if (previewUi.loading) CircularProgressIndicator(Modifier.size(40.dp).align(Alignment.Center)
+                        .semantics { contentDescription = "Loading camera preview" }, color = Color(0xFF99E2B0))
                     ScanningOverlay(Modifier.fillMaxSize(), animate = !state.isAnalyzing)
                 }
-                Text(if (state.cameraReady) "Keep the whole item in view" else "Illustration only · no live camera",
+                Text(previewUi.hint, Modifier.padding(horizontal = 12.dp), textAlign = TextAlign.Center,
                     color = Color(0xFFD9EEDC), style = MaterialTheme.typography.bodyMedium)
             }
+        }
+        previewUi.message?.let { Text(it, color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodyMedium) }
+        previewUi.retryLabel?.let { label ->
+            OutlinedButton(actions.onRetryPreview, enabled = !state.isAnalyzing) { Text(label) }
         }
         Text("Use even lighting, a plain background and one unobstructed item. Avoid glare and hold steady.",
             style = MaterialTheme.typography.bodyMedium)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically) {
             OutlinedButton(actions.onSelectImage, enabled = !state.isAnalyzing) { Text("Gallery") }
-            FilledIconButton(actions.onCapture, enabled = state.cameraReady && !state.isAnalyzing,
-                modifier = Modifier.size(72.dp).semantics { contentDescription = "Capture produce image · camera integration pending" }, shape = CircleShape) { Text("●", style = MaterialTheme.typography.headlineLarge) }
+            // Preview streaming is not image capture. Enable only when Step 13 implements ImageCapture.
+            FilledIconButton(actions.onCapture, enabled = false,
+                modifier = Modifier.size(72.dp).semantics { contentDescription = "Capture produce image · capture not available yet" }, shape = CircleShape) { Text("●", style = MaterialTheme.typography.headlineLarge) }
             OutlinedButton({}, enabled = false) { Text("Flash off") }
         }
-        Text("Capture and gallery integration pending. Flash is disabled until a real camera controller exists.",
+        Text("Photo capture and gallery selection are not available yet. Flash is disabled until photo capture is implemented.",
             style = MaterialTheme.typography.bodySmall)
         state.selectedImageLabel?.let { Text("Selected image: $it") }
         state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }

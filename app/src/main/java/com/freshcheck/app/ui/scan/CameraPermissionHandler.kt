@@ -171,7 +171,7 @@ fun CameraPermissionPanel(permission: CameraPermissionHandler, enabled: Boolean 
         Text("Camera access", style = MaterialTheme.typography.titleMedium)
         Text(when (permission.status) {
             CameraPermissionStatus.NotRequested -> "Camera permission is needed for taking photos. You can use Gallery without it."
-            CameraPermissionStatus.Granted -> "Camera permission granted. Live camera preview and capture are not connected yet."
+            CameraPermissionStatus.Granted -> "Camera permission granted. Live preview can start while this scanner is active. Photo capture is not available yet."
             CameraPermissionStatus.Denied -> "Camera permission was denied. Gallery remains available; you can choose to try again."
             CameraPermissionStatus.SettingsRequired -> "Camera access is off and Android may not show another request. You can enable it in app settings or continue with Gallery."
             CameraPermissionStatus.NoCamera -> "No camera hardware detected. Gallery remains available."
