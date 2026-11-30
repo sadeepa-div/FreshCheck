@@ -1,6 +1,14 @@
-# FreshCheck UI integration contracts — Phase 6A
+# FreshCheck integration contracts — Member 3 Phase 4B.8
 
-This describes UI boundaries, not connected CameraX, LiteRT, Room, DataStore or reminder services.
+Room inventory/history/outcomes and reminders are connected through FreshCheckRoute and
+FreshCheckViewModel. CameraX, gallery/inference and the new-food form are not connected here.
+Managed image coordination/recovery factories are explicit backend APIs, not an installed scanner adapter.
+Reminder preferences use the existing private SharedPreferences store; no DataStore integration is claimed.
+
+See [MEMBER3_BACKEND_HANDOFF.md](MEMBER3_BACKEND_HANDOFF.md) for the current wiring audit,
+exact save sequence, issue register, team inputs and unexecuted device checklist. Readiness is
+READY WITH BLOCKERS: 344 JVM tests pass, 116 Android methods compile, and native execution is outstanding.
+Historical phase wording below describes its original boundary unless superseded explicitly.
 
 Member 3 Phase 2 connects the Room foundation through FreshCheckRoute and FreshCheckViewModel.
 See [DATABASE_UI_INTEGRATION.md](DATABASE_UI_INTEGRATION.md) for lifecycle, callbacks, timestamp requirements and pending scanner inputs.
@@ -51,7 +59,8 @@ Failed(message) leaves the record available and displays failure feedback. Defau
 
 AppIntegrationActions.saveScan receives ScanSubmission and a UiOperationResult callback.
 If rescanFoodId is present, validate it and append the scan transactionally to that item.
-If it is missing, retain standalone Before Buying history without requiring an inventory item.
+If it is missing for Before Buying, retain standalone history without requiring an inventory item.
+A new After Buying item instead requires the explicit creation path and FoodCreationDetails below.
 Assign the real scan ID in the persistence layer, return confirmation only after commit and update observable snapshots.
 Never persist isDemo results.
 
@@ -85,7 +94,9 @@ AppUiData.reminderData and AppIntegrationActions.reminders supply the separate r
 ## Images and nutrition
 
 ProduceImage receives local content/file URIs, decodes off main thread with downsampling and uses an illustration on missing/unreadable input.
-Member 2/3 owns durable URI permissions, retention and deletion. Remote URLs are not downloaded.
+Member 2 supplies source read access/lifetime; Member 3 stores verified private bytes and metadata.
+Managed publication needs no external URI grant. Retention is inspection only: deletionAuthorized
+is always false, and no finalized-image deletion/cleanup executor exists. Remote URLs are not downloaded.
 
 Phase 4B.5 provides PersistentScanImagePublication.create(context).publish(managedImage) for
 verified private images. Persist only its confirmed content://<applicationId>.scanimages/v1/<id>
@@ -181,3 +192,37 @@ Member 2 can observe scanRequests and return a real timestamped submission via a
 Accepted analysis is distinct from confirmed persistence. The Phase 4A backend accepts explicit food details; connecting a new-food input form and Member 2's real scanner remains pending.
 AppUiData.isLoading/error are displayed in the main scaffold. Adapters should also use ScannerUiState for scanner-specific loading/error presentation.
 A confirmed operation updates snapshots from Member 3; the UI does not fabricate a replacement scan or claim a notification was scheduled.
+
+## Phase 4B.8 integration gate
+
+FreshCheckIntegration.integrationActions currently maps saveScan to owner.saveScan, not to
+ManagedScanPersistenceCoordinator. Do not assume managed leases are coordinated by that callback.
+Members 1/2 must add an explicit adapter carrying the original accepted submission, exact managed
+image and lease, and explicit details only for new After Buying creation. Pass the SAME database
+as the owner's repository and do not execute the generic callback as a second write.
+
+The host registers the original request; import -> fresh production lease/enrollment -> exact URI
+publication -> final immutable submission -> owner acceptance -> coordinator.save is the managed
+handoff. Publish before acceptance. Preserve original request/mode/food target/event and URI;
+rejected or uncertain results must not become fake success or automatic retry.
+
+Only normal Confirmed completes the coordinated live save/release contract. ReconciliationRequired
+can follow an actual Room commit or Released lease; cancellation also has no success acknowledgement.
+Read-only inspect(originalInput) and reconcile(requestId) do not accept analysis, replay a save,
+release ownership or authorize cleanup. Proposed intent is not commit proof; missing history
+is not proof of rollback. A new request must not disguise a potentially committed retry.
+
+Member 1 owns explicit food details, request lifetime/navigation and result/error presentation.
+Member 2 owns real permitted bytes, source orientation/lifetime, genuine analysis and actual time.
+Neither backend hashes nor accepted-analysis validation prove scientific correctness or food safety.
+A new food's re-check date alone is not a reminder time or scheduled notification.
+
+The audit changed documentation only and found no high-confidence production bug requiring a fix.
+Room v1/schema, reminder policy, private provider permissions and backup configuration are unchanged.
+Cross-process lease writers, power loss, arbitrary evidence rollback/mixed restore and safe cleanup
+remain unsupported/unresolved; full original input is not reconstructed from fingerprints.
+
+All requested Gradle tasks passed; a forced JVM rerun reported 344 passed, zero failed/skipped.
+Android APK compilation covers 116 methods, not an executed pass count. Real Room/provider/decoder,
+external-UID denial, OS process death/reboot and notification delivery await authorized device tests.
+See the handoff for exact validation results and severity-ranked blockers.

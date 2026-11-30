@@ -1,4 +1,4 @@
-# Image persistence — Phases 4B.1–4B.7
+# Image persistence — Phases 4B.1–4B.8
 
 ## Scope
 
@@ -12,12 +12,17 @@ explicit production Room reference-resolver factory. Phase 4B.6A adds an explici
 coordinator using accepted ViewModel persistence, exact Room read-back and confirmed lease release.
 Phase 4B.6B adds durable fresh-request enrollment, exclusive attempt intent reservation and read-only
 restart evidence. Phase 4B.7 adds integration verification only; it changes no production component.
+Phase 4B.8 audits current source/coverage and adds the team handoff; it changes documentation only.
 There is no orphan sweep, finalized-image deletion, unattended recovery release or FileProvider.
 The Phase 4B.5 manifest declares a non-exported ContentProvider with URI grants disabled.
 Room schema/version, backup rules, scanner, repository save/delete implementation, UI, startup,
 WorkManager, ViewModel acceptance, navigation, CameraX and LiteRT remain unchanged.
 Earlier sections describe historical phase boundaries. Phases 4B.5, 4B.6A and 4B.6B supersede their
 statements about missing URI publication, commit inspection and in-memory-only attempt protection.
+For current wiring, severity-ranked findings and the exact team sequence, use
+[MEMBER3_BACKEND_HANDOFF.md](MEMBER3_BACKEND_HANDOFF.md). Design statements about restart durability
+are conditional on retained evidence and supported primitives; native OS termination, reboot,
+provider security and restore behavior have NOT been verified by compilation or JVM tests.
 
 ## Contracts and ownership
 
@@ -1245,6 +1250,52 @@ Member 1's form/navigation and Member 2's acquisition/inference handoff remain i
 They must continue supplying explicit details and exact original accepted request/result/event
 identity. Native Room, decoder/provider, process termination, reboot and restore behavior still
 need a physical-device/host-controlled verification phase. No emulator is started by this phase.
+
+## Phase 4B.8 — Final audit and team handoff
+
+Baseline: clean feature/database-reminders, HEAD e8165dc, zero ahead/behind tracked origin.
+Source review covered Room entities/DAOs/transactions/validation, immutable image import and
+private provider/registry boundaries, lease snapshot/enrollment/attempt journal, accepted save
+coordination/reconciliation, retention, reminders, wiring, tests and historical documentation.
+The database/exported schema history remains at the original v1 foundation; no migration was added.
+
+The canonical [Member 3 handoff](MEMBER3_BACKEND_HANDOFF.md) contains architecture, exact APIs,
+all three save routes, an issue register with source evidence/severity/impact/owners, Member 1/2
+inputs, an isolated synthetic API illustration and an unexecuted physical-device checklist.
+Verdict: **READY WITH BLOCKERS for team integration**, not device-validated release readiness.
+
+No high-confidence production bug was established that warranted a corrective code change.
+No new test duplicates were added. The existing tests were revalidated:
+:app:assembleDebug, :app:testDebugUnitTest, :app:assembleDebugAndroidTest and :app:lintDebug all
+passed. A forced :app:testDebugUnitTest --rerun-tasks run reported **344 passed, zero failed,
+zero skipped**, confirmed independently in the HTML report. Lint remains zero errors, 31 warnings
+and three notes. All 116 Android methods compile (27 coordinator methods); none were run on Android.
+The provider suite requires API 29+ and a same-process wrapped provider is not an external-UID test.
+Final diff/status verification is recorded in the handoff. No emulator or device test was started.
+
+Important clarified boundaries:
+
+- Normal acknowledged live saves can release the exact lease after fresh Room proof. Restart
+  helpers never automatically complete an uncertain release or replay a mutation.
+- Existing FreshCheckIntegration.saveScan calls the owner directly; it does not route through
+  managed coordination. The explicit future adapter must carry image, lease and optional new-food
+  details and pass the same database backing the owner. It must not invoke both save paths.
+- Room exact reads have millisecond precision; the durable proposed-input fingerprint retains
+  original nanoseconds. Neither raw Room evidence nor the fingerprint reconstructs accepted analysis.
+- Retention deletionAuthorized is structurally always false. The recovery inventory covers image
+  and lease namespaces, not a complete registry/attempt inventory. Nothing is cleanup authority.
+- Existing import/lease primitives may remove their own transient staging during the operation;
+  registry/attempt staging remains retained. This audit changes no lifecycle behavior and runs no sweep.
+- Single-process lease locking is not cross-process/global writer exclusion. Supported native
+  hard-link/atomic-move behavior, actual OS kill/reboot, full input recovery, mixed-generation
+  restore and power-loss durability remain unverified or unresolved.
+- Backup stays enabled with unchanged default rules. Private files can be backup eligible;
+  Room/images/leases/attempts may restore different generations. Do not claim deduplication after
+  arbitrary rollback/loss of all reservation evidence.
+- Persistent metadata grows (including Released lease history; 10,000-record/4 MiB snapshot bounds).
+  No pruning, repair, legacy adoption, ownership expiry or automatic orphan deletion is supplied.
+- Reminder claiming favors avoiding duplicate attempts and can miss delivery after interruption;
+  Posted means submitted to Android, not visible. Reminder behavior/settings remain unchanged.
 
 ## References
 
