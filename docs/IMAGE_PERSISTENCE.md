@@ -1,14 +1,15 @@
-# Image persistence — Phases 4B.1 and 4B.2
+# Image persistence — Phases 4B.1–4B.3
 
 ## Scope
 
-This is an isolated Member 3 storage foundation on feature/database-reminders, based on
-Phase 4A commit 2ada08c. It is not connected to the scanner, repository, Room, UI, startup,
-WorkManager, or any save/delete action. No existing production behavior is changed.
-Phase 4B.1 is the committed image foundation (252955b). Phase 4B.2 now adds an independently
-callable durable lease manager and private journal, described below. Neither component is wired
-to production flows. There is no orphan sweep, finalized-image deletion, or FileProvider.
-Manifest, permissions, schema, DAOs, ViewModel acceptance, navigation, CameraX and LiteRT are unchanged.
+This is an isolated Member 3 image persistence foundation on feature/database-reminders.
+Phase 4B.1 provides app-private image storage; Phase 4B.2 provides durable pending leases.
+Phase 4B.3 adds independently callable read-only Room reference tracking on top of existing scan
+records. Only SELECT operations were added to ScanRecordDao; no production flow is wired to the
+tracker. There is no orphan sweep, finalized-image deletion, automatic lease release or FileProvider.
+Existing scanner, repository save/delete, UI, startup and WorkManager behavior is unchanged.
+Manifest, permissions, Room schema/version, ViewModel acceptance, navigation, CameraX and LiteRT
+are unchanged. Historical validation and phase-specific guarantees are documented below.
 
 ## Contracts and ownership
 
@@ -139,7 +140,8 @@ Member 3 owns private asset storage and later database association/retention/rec
 ## Remaining decisions and later stages
 
 - Abandoned-import recovery and safe coordination with the implemented durable lease journal.
-- Reference-aware retention across ALL scan history, including detached and terminal food.
+- Safe reference-aware retention across ALL scan history, using the Phase 4B.3 read-only tracker
+  plus future writer coordination, URI mapping and ownership checks.
 - Repository save/delete coordination; Room and files cannot share one atomic transaction.
 - Stable URI publisher/provider authority and manifest approval.
 - Missing-image reporting and legacy external URI behavior.
@@ -332,10 +334,181 @@ The tests simulate failures in isolated metadata ports rather than filling real 
 Actual runtime instrumentation, process termination/reboot and power-loss behavior are not
 claimed from APK compilation or manager recreation tests. No emulator or disk cleanup was used.
 
+## Phase 4B.3 — Read-only Room image reference tracking
+
+### Architecture and current representation
+
+This stage starts from Phase 4B.2 commit 3133176. ScanRecordEntity.imageUri remains nullable
+text, written unchanged by PersistenceMappers and FoodCreationMapper. No managed UUID, format,
+byte count or hash column exists in Room. FoodItemEntity, outcomes and reminders contain no
+independent image field: inventory pictures come from their retained scan records.
+
+ScanImageReferences is a separate read-only service implemented by RoomScanImageReferences.
+The public constructor accepts the existing ScanRecordDao and an optional identity resolver;
+there is no production wiring. Its internal source port exposes only suspend SELECT operations
+for JVM tests. The tracker has no image-store, lease-manager, repository-write or file API.
+It cannot delete files, release leases, change records, or confirm a Room save.
+
+ManagedScanImage remains the existing UUID + format + byte count + SHA-256 metadata contract.
+It is not a persisted renderer URI. There is still no FileProvider authority, URI publisher or
+implemented production URI-to-managed-identity mapping.
+
+### DAO queries and data flow
+
+Only two read-only queries were added to ScanRecordDao:
+
+- countImageReferences(reference): SELECT COUNT(*) WHERE imageUri equals the parameter using
+  binary text comparison. A positive count also answers whether that exact string occurs.
+- imageReferenceSnapshot(): one SELECT grouping imageUri with COUNT(*), ordered by binary text,
+  wrapped in @Transaction so large Android cursor windows share one consistent read. Its
+  ScanImageReferenceCount projection is not a Room entity or schema change.
+
+Both queries read ALL scan_records, without food joins, status filters, mode filters or
+active-inventory assumptions. Duplicate image strings count once per scan record, not once per
+food or distinct image. The grouped query retains SQL NULL, empty, whitespace and malformed text.
+It needs no schema, index, database version or migration change. Without an imageUri index,
+these are full-table reads; future performance work requires measured need and separate scope.
+
+The service offers:
+
+- count(reference): exact raw-string count. Null/blank lookup arguments fail InvalidReference.
+- inspect(reference): exact count plus mapping classification; isReferenced reflects the count.
+- snapshot(): an immutable copied list of grouped values/classifications and total scan count.
+  This total includes scans with no image, so null-image rows remain auditable.
+- inspectManaged(image): validate metadata syntax, read one grouped snapshot, map every distinct
+  non-null value once, then aggregate full-identity matches and unresolved references.
+
+Values are never trimmed, decoded, canonicalized, deduplicated across URI aliases, or rewritten.
+Nonblank malformed strings can still be counted exactly. Blank stored strings remain unresolved;
+SQL NULL means no image and is not a possible managed match. Legacy records are not repaired.
+
+### URI mapping and conservative interpretation
+
+ScanImageReferenceResolver is the isolated, read-only policy interface for a later agreed URI
+publisher/identity registry. The provided UnresolvedScanImageReferenceResolver intentionally
+classifies every non-null persisted value as Unresolved. Blank stored values bypass the resolver
+and remain unresolved. No URI scheme, filename, authority lookalike or embedded UUID proves
+managed ownership. There is no final provider format invented by this phase.
+
+A future trusted resolver may return:
+
+- Managed(image): an association to complete ManagedScanImage metadata, not verified ownership.
+- External: an authoritative determination that the reference is outside managed storage.
+- Unresolved: unknown, malformed, unsupported, legacy or otherwise ambiguous mapping.
+
+A resolver must be stable for one inspection and must not mutate files, leases or database rows.
+It must not classify every content/file URI as external or guess a managed image from its name.
+Invalid managed metadata or resolver exceptions fail the entire inspection rather than hiding
+entries. Ownership, path safety, byte integrity and availability still require ScanImageStore
+verification separately. A database match can remain valid even when its image bytes are missing.
+
+Managed inspection reports matchingReferenceCount and unresolvedReferenceCount:
+
+- Referenced: at least one exact metadata match. Unknown entries remain visible, so matching
+  count may be a lower bound when the mapping is incomplete.
+- Unresolved: no exact match, but at least one unresolved reference or conflicting metadata for
+  the requested image UUID exists. Zero known matches does not establish that the image is unused.
+- NotReferenced: no match or ambiguity in this snapshot under the supplied mapping policy.
+  An empty database or null-only snapshot can produce this status.
+
+Multiple aliases explicitly mapped to the same full identity have their counts added together.
+Other managed UUIDs do not match. The same UUID with a different format, byte count or hash is
+ambiguous, never silently treated as another unrelated image.
+
+A raw count of zero means only that the exact string was absent at query time. Neither that
+result nor NotReferenced is permission to delete an image or release pending ownership.
+
+### Existing retention semantics
+
+These behaviors follow the unchanged repository transactions and foreign-key policy:
+
+| Event | Reference tracking result |
+| --- | --- |
+| New food plus initial scan | Counts the associated scan after its transaction commits. |
+| Existing food rescan | Counts each new scan; repeated image references increment the count. |
+| Mark Used | Retained scans continue to count despite removal from active inventory. |
+| Mark Discarded | Retained scans continue to count in the same way; outcome remains distinct. |
+| Explicit food deletion | SET NULL detaches foodId; imageUri and originalFoodId remain, so counts remain. |
+| Standalone Before Buying | Counts normally with no food association. |
+| Individual scan deletion | Removes only that record's contribution. |
+| Clear scan history | Removes all scan contributions; does not authorize image deletion. |
+| Several records share an image | Every record contributes, including across different foods. |
+| Pending lease, no scan record | Room count can be zero; pending ownership remains untouched and protective. |
+
+Scans may contain external or malformed values under existing contracts. This stage counts them
+rather than changing acceptance behavior. No production save/delete operation was modified.
+
+### Failure, cancellation and consistency
+
+Suspend database calls and mapping run on Dispatchers.IO. The component does not use
+allowMainThreadQueries, block the main thread, instantiate Room per call, or hold a file lock.
+Cancellation propagates through source reads and mapping, including checks before returning a
+result; it is not converted into zero, an empty snapshot, success, or ordinary failure.
+
+ScanImageReferenceResult distinguishes success from InvalidReference, InvalidManagedIdentity,
+Database, Mapping and InvalidSnapshot errors. Query exceptions return Database failures.
+Invalid grouped counts, duplicate group keys and overflowing totals fail conservatively.
+There is no fallback to an empty database on failure and no partially mapped successful snapshot.
+
+The grouped SELECT runs in a Room transaction, preserving one consistent read even if Android
+loads multiple cursor windows. Counts and rows are derived together, not by querying once per
+image. It performs no data mutation, though Room serializes transaction work and a large snapshot
+can delay competing transactions. Returned entries are detached from later writes and protected
+against caller mutation. Separate calls may see different commits.
+Resolver classification happens after the query and does not create a shared Room/filesystem
+transaction or guarantee a stable external registry without the resolver's own policy.
+
+### Pending leases and future cleanup
+
+Reference tracking neither reads nor mutates the durable lease journal. A Room snapshot and a
+lease snapshot can refer to different moments. Even fully resolved zero Room references can race
+with a later database save; this read-only component does not serialize writers or close that race.
+
+Future safe retention must coordinate ALL Room references, pending ownership, independently
+verified managed identity, and concurrent imports/saves under an explicit recovery protocol.
+Database query failure, unresolved mapping, corrupt/unavailable lease state, or unverifiable
+ownership must block deletion. After an uncertain Room commit, stable request/image association
+must be verified before any explicit lease release. Orphan cleanup, Room commit confirmation
+and save/delete integration remain unimplemented.
+
+The import-to-lease crash window and commit-before-acknowledgement windows from Phase 4B.2
+remain. URI publication/registry design, backup exclusions, coordinated database/image/journal
+restore, device transfer and recovery decisions remain pending. Backup configuration is unchanged.
+
+### Phase 4B.3 verification
+
+JVM tests use deterministic source fakes plus one isolated synthetic image/lease preservation
+test. Android tests use isolated in-memory or uniquely named file-backed Room databases,
+synthetic URI strings and generated PNG pixels. They cover exact counts, corrupt/unknown input,
+all scan categories, terminal food/detached retention, deletion/clearing, reopen, query failures,
+single-statement snapshots during transactional writes, and unchanged image/lease bytes.
+
+Phase 4B.3 validation on November 30, 2026 used the unchanged Gradle configuration and
+process-local JAVA_HOME=F:\android studio\jbr:
+
+- .\gradlew.bat :app:assembleDebug — passed.
+- .\gradlew.bat :app:testDebugUnitTest — passed, including all 29 new reference-tracking tests
+  and existing regressions.
+- .\gradlew.bat :app:assembleDebugAndroidTest — passed; 15 new Room/image-reference tests
+  compiled and packaged alongside the existing Android tests. Runtime instrumentation was NOT RUN.
+- .\gradlew.bat :app:lint — passed: zero errors and 34 nonfatal warnings. No findings reference
+  the new tracker files or changed DAO; no lint baseline or suppression was added.
+- Final combined run: BUILD SUCCESSFUL in 35s (85 tasks; 21 executed, 64 up-to-date).
+- git diff --check — passed. New untracked files were also inspected for trailing whitespace
+  and extra blank lines at EOF.
+
+JVM results verify conservative mapping, exact count semantics through source fakes, failure and
+cancellation handling, immutable snapshots, and unchanged synthetic image/source/lease bytes.
+Real Room SQL, large cursor windows, transaction concurrency, retention and disk-database reopen
+have compiled instrumentation coverage; they still require execution during final device testing.
+Android test APK compilation is not runtime Room verification. No instrumented test, emulator,
+real photograph access or disk cleanup was performed by this stage.
+
 ## References
 
 - https://developer.android.com/training/data-storage/app-specific
 - https://developer.android.com/reference/java/nio/file/Files
 - https://developer.android.com/reference/android/graphics/BitmapFactory.Options
 - https://developer.android.com/reference/android/content/ContentResolver
+- https://developer.android.com/reference/androidx/room/Transaction
 - https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/run-interruptible.html
