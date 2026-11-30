@@ -34,11 +34,20 @@ fun ScannerFlow(modeLabel: String, onMode: (String) -> Unit, onClose: () -> Unit
     var previewRetryKey by remember { mutableIntStateOf(0) }
     var captureState by remember(request) { mutableStateOf(CameraCaptureState()) }
     var captureControl by remember { mutableStateOf<CameraCaptureControl?>(null) }
-    val previewActive = scannerPreviewActive(stage, providedResult != null, leaving)
+    val scannerActive = scannerPreviewActive(stage, providedResult != null, leaving)
+    val images = rememberScannerImages(request, scannerActive)
+    val previewActive = scannerActive && !images.state.pickerOpen && !images.state.isPreparing
+    val currentScannerActive by rememberUpdatedState(scannerActive)
     val permissionGranted = cameraPermission.status == CameraPermissionStatus.Granted
     val currentPreviewAllowed by rememberUpdatedState(previewActive && permissionGranted)
     val displayPreview = scannerPreviewForDisplay(previewActive, permissionGranted, previewState)
-    val closeScanner = { captureControl?.cancel(); leaving = true; onClose() }
+    // A disposed/revoked camera may no longer deliver its final capture-state callback.
+    // Its stale busy flag must not block Gallery after the visible camera state is inactive.
+    val displayCapture = if (previewActive && permissionGranted) captureState else CameraCaptureState()
+    val closeScanner = {
+        images.controller.update(request, false)
+        captureControl?.cancel(); leaving = true; onClose()
+    }
     var conditionName by rememberSaveable { mutableStateOf(FreshnessCondition.Fresh.name) }
     var message by rememberSaveable { mutableStateOf<String?>(null) }
     val condition = FreshnessCondition.valueOf(conditionName)
@@ -77,29 +86,45 @@ fun ScannerFlow(modeLabel: String, onMode: (String) -> Unit, onClose: () -> Unit
                 onNutrition = { onNutritionForProduce(result.produceId) },
                 onReminder = { message = "Reminder integration pending. No reminder has been scheduled." }
             ), rescanFoodId = submission.rescanFoodId)
-        } else ScanScreen(mode, { captureControl?.cancel(); onMode(it.label) },
+        } else ScanScreen(mode, {
+            images.controller.update(request, false); captureControl?.cancel(); onMode(it.label)
+        },
             ScannerUiState(cameraReady = displayPreview == CameraPreviewState.Streaming,
                 isAnalyzing = stage == "loading", previewState = displayPreview,
-                capture = if (previewActive && permissionGranted) captureState else CameraCaptureState()),
-            ScannerActions({ captureControl?.capture(); Unit }, {
-                captureControl?.cancel()
-                message = "Gallery selection is not connected yet. No image was selected."
+                capture = displayCapture,
+                imagePreparation = images.state),
+            ScannerActions({
+                if (!images.state.pickerOpen && !images.state.isPreparing) captureControl?.capture()
+                Unit
+            }, {
+                if (!displayCapture.isCapturing) images.launchGallery()
             }, closeScanner,
                 onRetryPreview = {
                     previewState = CameraPreviewState.Initializing
                     previewRetryKey++
                 }, onCancelCapture = { captureControl?.cancel() },
-                onDiscardCapture = { captureControl?.discard() }),
+                onDiscardCapture = {
+                    images.controller.cancelPreparation(); images.controller.discard(); captureControl?.discard()
+                }, onCancelPreparation = { images.controller.cancelPreparation() }),
             condition, { conditionName = it.name },
-            onDemo = { captureControl?.cancel(); previewState = CameraPreviewState.Inactive; stage = "loading" },
+            onDemo = {
+                images.controller.update(request, false); captureControl?.cancel()
+                previewState = CameraPreviewState.Inactive; stage = "loading"
+            },
             permissionContent = { CameraPermissionPanel(cameraPermission, enabled = stage != "loading") },
             preview = {
                 if (permissionGranted) cameraUi.Preview(previewActive, permissionGranted, previewRetryKey,
-                    request, onCaptureStateChanged = { captureState = it },
+                    request, onCaptureStateChanged = { next ->
+                        captureState = next
+                        if (next.hasImage && currentScannerActive) {
+                            images.controller.update(request, currentScannerActive)
+                            captureControl?.takeCapturedImage()?.let(images.controller::prepareCamera)
+                        }
+                    },
                     onCaptureControlChanged = { captureControl = it }) { next ->
                     previewState = if (currentPreviewAllowed) next else CameraPreviewState.Inactive
                 }
-            })
+            }, preparedImage = images.preview)
     }
     message?.let {
         AlertDialog(onDismissRequest = { message = null }, title = { Text("Coming soon") },

@@ -6,6 +6,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.result.ActivityResultRegistryOwner
 import com.freshcheck.app.ui.scan.*
 import com.freshcheck.app.ui.theme.FreshCheckTheme
 import org.junit.Assert.*
@@ -63,11 +65,17 @@ class ScannerCaptureTest {
     }
 
     private val camera = Camera()
+    private val gallery = TestGalleryRegistry()
+    private val preparation = SyntheticImageBackend()
     private var request by mutableStateOf(ScanRequest("capture-request", ScanMode.AfterBuying, "existing-food"))
     private var closed by mutableStateOf(false)
     private fun content() {
         compose.setContent { FreshCheckTheme {
-            CompositionLocalProvider(LocalScannerCameraUi provides camera) {
+            CompositionLocalProvider(LocalScannerCameraUi provides camera,
+                LocalImagePreparationFactory provides { preparation },
+                LocalActivityResultRegistryOwner provides object : ActivityResultRegistryOwner {
+                    override val activityResultRegistry = gallery
+                }) {
                 if (!closed) ScannerFlow(request.mode.label, { request = request.copy(mode = ScanMode.entries.first { mode -> mode.label == it }) },
                     onClose = { closed = true }, onNutrition = {}, request = request)
             }
@@ -93,7 +101,7 @@ class ScannerCaptureTest {
             assertTrue(camera.active)
             camera.allocated(); camera.callbacks.single()(null)
         }
-        compose.onNodeWithText("Photo captured. Image preparation and analysis are not connected yet.").assertExists()
+        compose.onNodeWithText("Photo captured and prepared. AI analysis is not connected yet.").assertExists()
         compose.onNodeWithText("DEMONSTRATION · SAMPLE DATA").assertDoesNotExist()
         compose.onNodeWithText("Flash off").assertIsNotEnabled()
         compose.runOnIdle { assertTrue(camera.deleted.isEmpty()) }
@@ -149,7 +157,9 @@ class ScannerCaptureTest {
         compose.runOnIdle { camera.callbacks.single()(null) }
         shutter().assertIsNotEnabled()
         compose.onNodeWithText("Gallery").performScrollTo().assertIsEnabled().performClick()
-        compose.onNodeWithText("Gallery selection is not connected yet. No image was selected.").assertExists()
-        compose.runOnIdle { assertEquals(1, camera.deleted.size) }
+        compose.runOnIdle {
+            assertEquals(1, gallery.launches); gallery.respond(null)
+            assertEquals(1, camera.deleted.size)
+        }
     }
 }

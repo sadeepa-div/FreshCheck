@@ -2,6 +2,8 @@ package com.freshcheck.app
 
 import androidx.activity.OnBackPressedDispatcher
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.result.ActivityResultRegistryOwner
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,6 +25,7 @@ import org.junit.Test
 class ScannerPreviewIntegrationTest {
     @get:Rule val compose = createComposeRule()
     private val camera = FakeScannerCameraUi()
+    private val gallery = TestGalleryRegistry()
     private var mode by mutableStateOf(ScanMode.BeforeBuying.label)
     private var provided by mutableStateOf<AnalysisResult?>(null)
     private var closed by mutableStateOf(false)
@@ -35,7 +38,10 @@ class ScannerPreviewIntegrationTest {
             val backOwner = LocalOnBackPressedDispatcherOwner.current
             SideEffect { backDispatcher = backOwner?.onBackPressedDispatcher }
             FreshCheckTheme {
-                CompositionLocalProvider(LocalScannerCameraUi provides camera) {
+                CompositionLocalProvider(LocalScannerCameraUi provides camera,
+                    LocalActivityResultRegistryOwner provides object : ActivityResultRegistryOwner {
+                        override val activityResultRegistry = gallery
+                    }) {
                     if (closed) Text("Synthetic scanner closed") else ScannerFlow(mode, { mode = it },
                         onClose = { if (honorClose) closed = true }, onNutrition = {}, providedResult = provided,
                         onNewRequest = { provided = null; newRequests++ })
@@ -52,7 +58,7 @@ class ScannerPreviewIntegrationTest {
         compose.onNodeWithContentDescription("Capture produce image").assertIsNotEnabled()
         compose.onNodeWithText("Flash off").assertIsNotEnabled()
         compose.onNodeWithText("Gallery").performScrollTo().assertIsEnabled().performClick()
-        compose.onNodeWithText("Gallery selection is not connected yet. No image was selected.").assertExists()
+        compose.runOnIdle { assertEquals(1, gallery.launches); gallery.respond(null) }
         compose.runOnIdle { assertTrue(camera.lastRequest!!.active) }
     }
 

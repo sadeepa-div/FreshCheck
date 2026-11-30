@@ -196,3 +196,97 @@ Physical-phone testing, full rotation/lifecycle verification and execution of th
 focused emulator passes do not establish a pass for the entire device suite. The unrelated
 InventoryFlowTest Avocado-selector failure remains unchanged. Gallery selection, AI inference
 integration and database persistence are outside this checkpoint.
+
+### Task 14.1 — single-image Gallery acquisition and shared preparation
+
+Gallery now uses ActivityResultContracts.PickVisualMedia with ImageOnly (one selection),
+independently of camera permission and availability. No broad storage permission or persistent
+URI grant is requested. A launch ticket snapshots the complete ScanRequest and a unique token;
+the Gallery acquisition Instant is recorded when a non-null selection is accepted, not from EXIF
+or at save time. Camera acquisition retains its original shutter-acceptance Instant and token.
+The system picker can pause the camera without invalidating this logical scanner operation.
+Duplicate launches are blocked. Null cancellation preserves the previous prepared image;
+invalid replacement also preserves it. Navigation, changed identity, cancellation and disposal
+invalidate preparation, and late results are discarded rather than attached to another request.
+
+A scanner ViewModel retains the image/controller through Activity configuration changes. Only
+the picker ticket/session identity enters saved-instance state, never image bytes or a bitmap.
+A pending picker callback can restore its original ticket after recreation; it does not relaunch.
+Process death does not restore already-prepared cache resources. Abrupt termination can leave
+owned cache files; no startup sweep or durable recovery is claimed in this step.
+
+AndroidImagePreparation copies a borrowed content URI into an exact-owned unique file under
+cacheDir/selected_images_v1, on a serial process IO executor. It never deletes or changes the
+provider's original. Camera input transfers CapturedImage ownership and borrows that original
+JPEG directly without recompression. Both paths validate immutable original bytes, compute
+SHA-256, inspect actual JPEG/PNG container signatures and terminal markers, and decode through
+the same pipeline. MIME and filename claims are not trusted. Encoded limits match Member 3:
+20 MiB inclusive, each side at most 32768 pixels and at most 100 million source pixels.
+Trailing data after JPEG EOI / PNG IEND and unsupported formats are rejected.
+
+Bounds are checked before raster allocation. Power-of-two sampling limits the software sRGB
+ARGB_8888 decoded image to 1024 pixels per side / 1048576 pixels (4 MiB per raster). An additional
+upright raster can coexist during EXIF transformation, and replacement temporarily retains the
+previous image; this is a per-raster bound, not a whole-process memory promise. EXIF orientations
+1–8, including reflected transpose/transverse, are applied once to decoded pixels. Original
+bytes and EXIF remain unchanged. The existing ImagePreprocessor receives upright pixels in
+future Step 15 and must not reapply EXIF. This step does not invoke inference, crop to the
+decorative camera frame, create predictions or persist submissions.
+
+PreparedScanImage owns its originalFile and prepared pixels; PreparedImageInfo contains only
+identity/time, source, original format/size/hash, source/decoded dimensions and orientation.
+ScannerImageController.takePreparedImage transfers ownership exactly once to the future consumer.
+The recipient must stop reads before awaiting asynchronous discard. Replacement, cancellation,
+failure, stale completion and normal disposal release exact-owned temporary files. Unpublished
+bitmaps are recycled; published bitmap references are released without recycling while Compose
+may still draw them. Cleanup failures are observable, logged and surfaced while the scanner lives.
+
+Member 3 integration remains: import the immutable original JPEG/PNG, acquire the managed pending
+lease, publish the final managed URI and preserve the acquisition Instant in the timestamped
+submission before exact analysis acceptance. A cache path or borrowed picker URI is never a
+durable database/history URI. The current branch deliberately leaves database code unchanged.
+The already-resolved CameraX runtime EXIF library 1.4.2 is now declared directly for compile use;
+no existing dependency version, model asset or inference contract was changed. Flash stays disabled.
+
+Focused verification includes JVM controller/ownership/bounds/EXIF matrix tests, deterministic
+Compose picker lifecycle/cancellation tests, and native JPEG/PNG decoding/EXIF/MediaStore tests.
+Native fixtures are generated synthetic images, and only test-created MediaStore rows are deleted.
+Real system-picker selection/cancel, provider grant revocation/cloud IO, Activity rotation and
+physical-phone camera behavior remain separate manual checks; compilation is not device execution.
+
+Manual Task 14.1 checklist (use labelled synthetic photos):
+1. Open Scanner, press Gallery, select one JPEG/PNG, and confirm preparation feedback plus
+   the upright Selected photo thumbnail. No analysis/results screen should open.
+2. Open Gallery again and press system Back/Close; the previous photo must remain. Repeat
+   with camera permission denied and with an unavailable camera; Gallery must still work.
+3. Select a rotated/reflected photo, replace it, then Discard photo. Check exact owned cache
+   cleanup under selected_images_v1 / camera_capture_v1; the provider original must remain.
+4. Open the picker, rotate the Activity, and select/cancel without another automatic launch.
+   Also rotate/background/resume while preparing and after preparation. Close the scanner
+   during pending work; no late result may attach to a new request/rescan identity.
+5. Exercise an unsupported format, corrupt/oversized source, revoked provider grant, slow/cloud
+   provider and low-storage failure. Cancellation is cooperative; a blocking provider read may
+   delay stream closure/cleanup until that read returns. Normal cancellation invalidates UI
+   delivery immediately. No claim of forcibly interrupting arbitrary provider IO is made.
+6. Capture a new real camera image after Gallery selection/discard. Confirm live preview resumes,
+   the shared preparation succeeds and Flash remains disabled. Test API 26–32 picker fallback
+   separately, and repeat full camera/rotation/lifecycle checks on physical phones.
+
+Task 14.1 verification: all four requested Gradle tasks passed; 181 JVM tests passed with zero
+failures/errors/skips; 73 Android tests compiled; lint has 27 warnings, three hints and zero errors.
+The first focused emulator run exposed one application regression: a stale capture busy flag
+after permission revocation prevented an enabled Gallery button from launching. ScannerFlow now
+uses the same active/permission-filtered capture state for both display and the Gallery guard.
+The complete focused rerun passed all 52 tests (zero failures/skips): CameraPermissionTest (11),
+ImagePreparationAndroidTest (10), ScannerPreviewIntegrationTest (11), ScannerCaptureTest (7),
+ScannerFlowTest (2) and ScannerGalleryTest (11). The unrelated InventoryFlowTest was not modified
+or executed; this is not a claim that the full 73-test suite passed.
+
+On Pixel 6 API 34, the actual Android system picker selected a labelled synthetic 4690-byte PNG.
+The scanner showed Gallery photo ready and the prepared thumbnail; the app-private copy's SHA-256
+matched the original. Reopening/cancelling preserved the same copy. Discard removed that copy
+and left the provider source intact. A subsequent real Webcam0 capture reached Photo captured
+and prepared, produced a 106655-byte JPEG and discarded its exact file successfully. No analysis
+or persistence was invoked. The smoke-test-created public fixture/diagnostic files were removed
+separately by the test operator, not by the Gallery pipeline. An older camera cache JPEG from
+another operation was left untouched; recovery of abandoned files remains outside this step.

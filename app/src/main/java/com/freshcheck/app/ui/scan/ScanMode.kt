@@ -17,7 +17,8 @@ data class ScannerUiState(
     val selectedImageLabel: String? = null,
     val result: AnalysisResult? = null,
     val previewState: CameraPreviewState = CameraPreviewState.Inactive,
-    val capture: CameraCaptureState = CameraCaptureState()
+    val capture: CameraCaptureState = CameraCaptureState(),
+    val imagePreparation: ImagePreparationState = ImagePreparationState()
 )
 data class ScannerActions(
     val onCapture: () -> Unit,
@@ -25,7 +26,8 @@ data class ScannerActions(
     val onClose: () -> Unit,
     val onRetryPreview: () -> Unit = {},
     val onCancelCapture: () -> Unit = {},
-    val onDiscardCapture: () -> Unit = {}
+    val onDiscardCapture: () -> Unit = {},
+    val onCancelPreparation: () -> Unit = {}
 )
 
 /** Request identity belongs to the coordinator. Member 2 must echo it in completed work. */
