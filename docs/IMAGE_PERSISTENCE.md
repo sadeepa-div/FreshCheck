@@ -1,4 +1,4 @@
-# Image persistence — Phases 4B.1–4B.3
+# Image persistence — Phases 4B.1–4B.4
 
 ## Scope
 
@@ -6,7 +6,8 @@ This is an isolated Member 3 image persistence foundation on feature/database-re
 Phase 4B.1 provides app-private image storage; Phase 4B.2 provides durable pending leases.
 Phase 4B.3 adds independently callable read-only Room reference tracking on top of existing scan
 records. Only SELECT operations were added to ScanRecordDao; no production flow is wired to the
-tracker. There is no orphan sweep, finalized-image deletion, automatic lease release or FileProvider.
+tracker. Phase 4B.4 adds independently callable, non-destructive retention planning and recovery
+inspection. There is no orphan sweep, finalized-image deletion, automatic lease release or FileProvider.
 Existing scanner, repository save/delete, UI, startup and WorkManager behavior is unchanged.
 Manifest, permissions, Room schema/version, ViewModel acceptance, navigation, CameraX and LiteRT
 are unchanged. Historical validation and phase-specific guarantees are documented below.
@@ -503,6 +504,194 @@ Real Room SQL, large cursor windows, transaction concurrency, retention and disk
 have compiled instrumentation coverage; they still require execution during final device testing.
 Android test APK compilation is not runtime Room verification. No instrumented test, emulator,
 real photograph access or disk cleanup was performed by this stage.
+
+## Phase 4B.4 — Safe cleanup planning and recovery inspection
+
+### Scope and architecture
+
+This phase starts from clean HEAD 5510512 on feature/database-reminders. It adds only new,
+independently callable image-layer components and tests. There is no production wiring,
+automatic startup inspection, periodic job, cleanup executor, finalized-image deletion,
+temporary-file deletion, journal repair, Room mutation or automatic lease release.
+
+- ScanImageRetention defines targets, decisions, immutable observation reports, recovery
+  findings and safe action recommendations.
+- ScanImageRetentionCoordinator combines existing ScanImageStore.verify, a full
+  ScanImageReferences.snapshot, PendingScanImageLeases.pending and filesystem observations.
+- InternalScanImageRecoverySource inspects reserved directory entries without opening them as
+  image content or recreating missing directories. Its factory resolves application filesDir on IO.
+- ScanImageCoordinationBoundary / InProcessScanImageCoordinationBoundary define an opt-in,
+  cancellable outer boundary for future shared writer coordination. Existing writers do NOT use it.
+
+The coordinator captures one Room snapshot, one pending-lease snapshot and one inventory per
+inspection, then verifies each requested managed image. Recovery additionally discovers managed
+metadata from mapped Room rows and pending leases. Explicit unmanaged targets remain protected
+and are never passed to the image store. Requests, URI strings, filenames and directory names
+are never used as image ownership proof.
+
+### Decision rules
+
+Each decision retains its complete reason set, ownership result, nullable Room counts and nullable
+pending ownership. A null count/lease list means the check failed; it is never substituted with zero.
+
+| Classification | Meaning |
+| --- | --- |
+| Retain | Known Room references or pending leases protect the image, with no other blocking check. |
+| Blocked | Mapping, ownership, filesystem, journal or database evidence is unsafe, incomplete or failed. Known positive references remain visible too. |
+| Missing | The existing store reports missing managed bytes. Retain all surviving records/leases and investigate; other blocking reasons can coexist. |
+| Unmanaged | Borrowed/external/unknown source is outside cleanup ownership and is never adopted or opened. |
+| VerifiedCandidateForReview | The store verified owned bytes, Room has no matching/unresolved references, the valid journal has no protecting lease, and inventory has no blocking artifacts. This is consideration only, NOT evidence of abandonment. |
+
+Every plan has deletionAuthorized=false with no setter or execution method. It remains false
+even for VerifiedCandidateForReview, a forged/copied plan, or a successful reinspection.
+Candidates explicitly carry InsufficientRecoveryEvidence and ProductionCoordinationRequired.
+No Room zero, lease absence, timestamp, UUID, filename, URI scheme or candidate label authorizes
+deletion. No age-based expiry or cleanup policy exists.
+
+Room matching covers every scan category through the unchanged Phase 4B.3 snapshot: standalone
+Before Buying, After Buying, rescans, Used/Discarded food, detached history and shared references.
+Complete ManagedScanImage metadata must match. Conflicting metadata for the same UUID blocks
+cleanup; pending leases for that UUID protect it even if their metadata conflicts.
+
+Unknown/blank/legacy URI mappings block candidates. Zero known matches with unresolved rows
+is labelled NoKnownRoomReference, never an absence finding. The default resolver is still unresolved.
+Invalid snapshots, duplicate groups, inconsistent totals or invalid lease identities fail closed.
+A missing, unreadable or corrupt journal is not an empty pending set. A valid journal with a
+temporary cleanup warning is still ownership evidence, but its warning blocks candidates.
+
+### Read-only filesystem evidence
+
+The inventory observes filesDir/scan_images_v1, filesDir/scan_image_leases_v1 and direct sibling
+.scan-image-leases-init-* entries. It does not descend into image subdirectories, journal staging
+directories or unrelated application data. It lists names and observed sizes, not decoded images.
+
+- .import-*.part is possible interrupted/active import evidence, including a possible leftover
+  hard link to an already finalized image. It is never assumed abandoned or safe to remove.
+- Ordinary image-directory entries are names only. Without trusted caller/Room/lease metadata,
+  they produce UnidentifiedImageEntry findings rather than reconstructed ManagedScanImage values.
+- .write-*.part and unpublished initialization directories produce interrupted-journal findings.
+  They are never replayed, parsed as committed ownership, repaired or deleted.
+- Unexpected entries, unknown image names, symlinks and unsafe paths block consideration.
+
+Canonical containment and NOFOLLOW_LINKS metadata reject redirected roots/entries and traversal.
+The application-supplied filesDir is the trusted root; callers cannot provide arbitrary inventory
+destinations through the public factory. Unrelated direct app entries are only enumerated to find
+initialization names, not opened or traversed. Original camera/gallery sources are never touched.
+
+The inventory examines at most 10,000 directory entries across its direct scans by default.
+Exceeding the limit returns failure rather than a partial successful inventory. Only an explicit
+NoSuchFileException means absent; permission and IO errors never masquerade as empty directories.
+All filesystem work runs on IO with interruptible calls and cancellation checks.
+
+### Recovery findings and actions
+
+recover(knownImages) is an inspection, not an automatic repair routine. It returns the full
+plan, retained evidence and explicit recommendations to preserve, investigate or retry safely.
+
+| Evidence | Finding and safe action |
+| --- | --- |
+| Temporary import entry | PossibleInterruptedImport; preserve it and establish writer quiescence before any later recovery. |
+| Filename without trusted managed metadata | UnidentifiedImageEntry; preserve it and obtain identity evidence before store verification. |
+| Pending leases after manager recreation | PendingOwnershipRecorded; retain every lease, regardless of age. |
+| Pending lease referencing missing bytes | PendingImageMissing; keep ownership metadata and investigate/report the unavailable image. |
+| Mapped Room reference with missing bytes | ReferencedImageMissing; keep scan history and report missing media. |
+| Journal fragments/unpublished initialization | InterruptedJournalUpdate; preserve staging evidence and inspect the authoritative journal later under coordination. |
+| Room/journal/filesystem failure | Explicit failed-check finding; preserve evidence, retry read-only access, never assume zero ownership. |
+| Unknown URI mapping with no discoverable image | UnresolvedReferences; mapping must be resolved before image availability or absence can be assessed. |
+| Room references plus pending requests | PossibleCommitBeforeLeaseRelease and RoomCommitOutcomeUnknown; verify EACH exact request/image association before a future explicit release. |
+| Verified finalized image with no Room match and no known pending lease | PossibleImportToLeaseGap / InsufficientRecoveryEvidence; preserve it rather than assume abandonment. |
+| Journal unavailable around a finalized import | Pending status is unknown; the possible import-to-lease window remains a finding, not proof that a lease never existed. |
+
+A shared image count does not prove that a particular pending request committed. No exact
+request-level commit confirmation adapter is implemented here. A completed image absent from
+both Room and pending ownership can represent an interrupted import, unfinished submission,
+uncertain save, restored data or other incomplete recovery state. Inspection cannot decide which.
+
+Original managed metadata is not recoverable merely by hashing a file or parsing its name.
+No durable image catalogue, operation-intent log or automatic abandoned-import recovery was added.
+
+### Concurrency and stale plans
+
+The default local boundary serializes only inspectors sharing that coordinator. Supplying the
+same InProcessScanImageCoordinationBoundary to several coordinators serializes their participating
+calls. It is single-process, object-scoped and non-reentrant; it is not a cross-process lock.
+
+Existing imports, lease operations, repository saves, scan deletion and history clearing DO NOT
+participate. They can change state before, between or after any read or verification. Room, lease
+journal and directory observations are separate snapshots; there is no joint atomic view.
+A plan timestamp and inspection UUID are audit labels, not a validity period or permission token.
+
+reinspect(previous) rereads all boundaries and returns a new inspection ID linked by revalidationOf.
+It does not trust previous counts or upgrade a plan into an execution capability. A new reference
+or lease can appear immediately after that reinspection too. Cancellation propagates through IO,
+Room/lease reads, verification and mutex waits without an acknowledged successful plan.
+Read failures remain visible, and no partial failure is interpreted as permission to delete.
+
+### Phase 4B.5 prerequisites (not implemented)
+
+Before any destructive cleanup may be enabled, the next design must establish and test:
+
+1. One shared coordination protocol used by imports, lease acquire/release, Room save/commit
+   confirmation, scan deletion, history clearing, recovery inspection AND cleanup execution.
+   Cover all app entry points and processes; a private coordinator mutex alone is insufficient.
+2. A consistent lock order: outer shared boundary before Room transactions/lease-manager locks.
+   Avoid nested coordinator calls or acquiring the outer boundary while holding an inner lock.
+3. Durable request/image operation evidence and restart reconciliation, including import-to-lease,
+   uncertain Room commit, commit-before-lease-release and interrupted cleanup windows.
+4. An agreed URI publisher/identity registry, authoritative mapping and verified managed ownership.
+   Resolve legacy/unknown references conservatively; default unresolved mapping must block cleanup.
+5. Fresh full Room references, all pending ownership and byte/path verification under the same
+   writer exclusion immediately before any future action; stale plans must never be executable.
+6. Non-destructive failure handling, exact-request commit proof before lease release, preservation
+   of shared/detached/terminal scan images, and coordinated backup/restore recovery policy.
+
+None of these requirements is claimed complete by this phase. There is deliberately no deletion
+port hidden behind a feature flag, no temporary cleanup action, and no implicit lease repair.
+
+### Future repository and Member 2 handoff
+
+Repository integration must eventually participate in the shared protocol, preserve scan-history
+retention and confirm the intended stable request/image association after Room commit. It must
+not infer that a save failed solely from cancellation or a missing acknowledgement. Failed lease
+release after a real commit should remain conservative protection until exact reconciliation.
+
+Member 2 must supply real, readable source access while valid, preserve requestId/mode/rescanFoodId
+and actual scan timestamps, and coordinate immutable import, pending acquisition, inference and
+accepted submission handoff. Do not rewrite accepted imageUri values, fabricate production results,
+or treat scanner samples as real data. Camera/gallery/inference and UI integration remain untouched.
+
+URI publication, FileProvider authority, backup exclusions and coordinated transfer/restore of
+Room, managed images and lease metadata remain pending. This phase changes none of those policies.
+
+### Phase 4B.4 verification
+
+JVM tests cover typed retention decisions, shared references/leases, invalid evidence, failure,
+cancellation, stale plans and participating/nonparticipating concurrency. Real isolated filesystem
+tests use synthetic JPEG bytes and a fake Android decoder to exercise inventory faults, bounded
+listing, cancellation, journal recreation/corruption, hard-link staging evidence, missing images
+and byte-for-byte preservation. Symlink-attribute rejection is fault-tested on JVM.
+
+Android tests use isolated Room databases, generated PNG images, native symlinks and synthetic
+URI mapping. They define coverage for all scan categories, Used/Discarded and detached history,
+pending requests, stale plans, missing images, unresolved mapping, corrupt journal/staging and
+preservation of database records, images, originals and lease state.
+
+Phase 4B.4 validation on November 30, 2026 used the unchanged Gradle configuration and
+process-local JAVA_HOME=F:\android studio\jbr:
+
+- .\gradlew.bat :app:assembleDebug — passed.
+- .\gradlew.bat :app:testDebugUnitTest — passed, including all 46 new JVM tests (32 coordinator
+  tests and 14 filesystem/recovery tests) and existing regressions. No new test is ignored.
+- .\gradlew.bat :app:assembleDebugAndroidTest — passed; seven new Android tests compiled and
+  packaged alongside existing instrumentation. They were NOT executed.
+- .\gradlew.bat :app:lint — passed: zero errors and 34 nonfatal warnings. No findings reference
+  the new retention/recovery files; no lint baseline or suppression was added.
+- Final combined run: BUILD SUCCESSFUL in 33s (85 tasks; 20 executed, 65 up-to-date).
+- git diff --check — passed; new untracked sources/tests were also inspected for whitespace.
+
+Android instrumentation is NOT RUN; APK compilation is not device/runtime verification.
+Native Android symlinks/codecs and Room retention/concurrency still require final device testing.
+No emulator was started, no real photograph was accessed, and no disk cleanup was performed.
 
 ## References
 
