@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.freshcheck.app.data.mapper.requireProductionId
 import com.freshcheck.app.data.mapper.toEntity
+import com.freshcheck.app.data.mapper.validateFoodCreation
 import com.freshcheck.app.data.repository.*
 import com.freshcheck.app.navigation.AppUiData
 import com.freshcheck.app.navigation.UiOperationResult
@@ -26,7 +27,7 @@ sealed interface AnalysisAcceptance {
 class FreshCheckViewModel(
     private val repositoryProvider: () -> FreshCheckRepository,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val clock: Clock = Clock.systemUTC(),
+    private val clock: Clock = Clock.systemDefaultZone(),
     private val reminderProvider: (() -> ReminderCoordinator)? = null
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(AppUiData(isLoading = true))
@@ -247,6 +248,26 @@ class FreshCheckViewModel(
         }
     }
 
+    /**
+     * Prepared for a future explicit food-details form. No scanner/UI form is connected here.
+     * Requires the exact current accepted analysis; no request, event time or food inputs are invented.
+     * Call from a lifecycle-owned coroutine. Cancellation propagates rather than confirming success.
+     */
+    suspend fun createFoodFromScan(
+        details: FoodCreationDetails,
+        submission: ScanSubmission
+    ): DatabaseResult<CreatedFoodFromScan> = withContext(Dispatchers.Main.immediate) {
+        val problem = scanProblem(submission) ?: if (mutableState.value.completedAnalysis != submission)
+            "This is not the current accepted analysis. Run the current scan again." else null
+        if (problem != null) return@withContext DatabaseResult.Failure(DatabaseError.InvalidInput, problem)
+        val result = executeResult { source ->
+            validateFoodCreation(details, submission, clock.instant(), java.time.LocalDate.now(clock))
+            source.createFoodFromScan(details, submission)
+        }
+        if (result is DatabaseResult.Success) savedRequests += submission.request.requestId
+        result
+    }
+
     private fun scanProblem(submission: ScanSubmission): String? {
         if (submission.request != currentRequest.value) return "This scan request is stale or closed. Start a new scan."
         if (submission.request.requestId in savedRequests) return "This scan has already been saved."
@@ -263,12 +284,22 @@ class FreshCheckViewModel(
     /** The caller owns the operation lifetime. Cancellation rolls back cancellable Room work. */
     private suspend fun execute(
         block: suspend (FreshCheckRepository) -> DatabaseResult<*>
-    ): UiOperationResult = withContext(Dispatchers.Main.immediate) {
+    ): UiOperationResult = when (val result = executeResult(block)) {
+        is DatabaseResult.Success -> UiOperationResult.Confirmed
+        is DatabaseResult.Failure -> UiOperationResult.Failed(result.message)
+    }
+
+    /** Shared serialized command path preserves typed creation IDs without weakening old callbacks. */
+    private suspend fun <T> executeResult(
+        block: suspend (FreshCheckRepository) -> DatabaseResult<T>
+    ): DatabaseResult<T> = withContext(Dispatchers.Main.immediate) {
         val source = repository
         if (source == null || !mutableState.value.inventoryConnected)
-            return@withContext UiOperationResult.Failed("Saved data is not ready. Wait for loading or retry after the database error.")
+            return@withContext DatabaseResult.Failure(DatabaseError.Storage,
+                "Saved data is not ready. Wait for loading or retry after the database error.")
         if (!mutation.tryLock())
-            return@withContext UiOperationResult.Failed("Another database operation is in progress. Please wait.")
+            return@withContext DatabaseResult.Failure(DatabaseError.Conflict,
+                "Another database operation is in progress. Please wait.")
         try {
             val result = withContext(ioDispatcher) { block(source) }
             when (result) {
@@ -280,16 +311,20 @@ class FreshCheckViewModel(
                     } catch (cancelled: CancellationException) { throw cancelled }
                     catch (failure: Exception) { "Change saved. Reminder cancellation could not be confirmed; refresh reminders." }
                     mutableState.update { it.copy(error = readError ?: commandError) }
-                    UiOperationResult.Confirmed
                 }
                 is DatabaseResult.Failure -> failed(result.message)
             }
+            result
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (invalid: IllegalArgumentException) {
-            failed(invalid.message ?: "Invalid production record.")
+            val message = invalid.message ?: "Invalid production record."
+            failed(message)
+            DatabaseResult.Failure(DatabaseError.InvalidInput, message)
         } catch (failure: Exception) {
-            failed("The database operation failed. No success was confirmed; retry after checking saved records.")
+            val message = "The database operation failed. No success was confirmed; retry after checking saved records."
+            failed(message)
+            DatabaseResult.Failure(DatabaseError.Storage, message)
         } finally {
             mutation.unlock()
         }

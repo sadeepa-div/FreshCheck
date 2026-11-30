@@ -55,6 +55,18 @@ If it is missing, retain standalone Before Buying history without requiring an i
 Assign the real scan ID in the persistence layer, return confirmation only after commit and update observable snapshots.
 Never persist isDemo results.
 
+Member 3 Phase 4A adds a backend-only creation path:
+FreshCheckViewModel.createFoodFromScan(FoodCreationDetails, ScanSubmission) returns
+DatabaseResult<CreatedFoodFromScan>. It requires the exact currently accepted timestamped
+After Buying submission with no rescanFoodId. FoodCreationDetails is explicit user input,
+not a replacement UI model: name, category, quantity, unit, storage and added date are required;
+re-check date, notes and canonical produceId are optional. Demo details are rejected too.
+The repository generates distinct UUIDs and commits food plus its initial scan together.
+The generated food ID is attached to database records; the original request remains unchanged.
+No input form, new action-contract callback, capture/inference adapter or navigation was added.
+The existing saveScan action still rejects new-food saves without those explicit details.
+See [Phase 4A backend contract](DATABASE_UI_INTEGRATION.md#phase-4a--atomic-new-food-and-initial-scan-backend).
+
 HistoryActions is reused for individual deletion/clearing capabilities. Keep capabilities false until repository operations can confirm completion.
 Member 3 Phase 3 now connects reminder actions/settings, persistent switches, WorkManager and permission/channel-aware notifications.
 See [REMINDER_NOTIFICATIONS.md](REMINDER_NOTIFICATIONS.md) for lifecycle, consistency, tap navigation and validation.
@@ -100,6 +112,6 @@ Member 2 returns ScanSubmission in AppUiData.completedAnalysis. analysisFor acce
 Do not assign a UI demo request ID to real results. Root navigation generates a fresh request ID on a new scan or Scan Again while preserving the rescan food ID.
 The coordinator does not invoke camera or inference services. Phase 2 registers requests with FreshCheckViewModel;
 Member 2 can observe scanRequests and return a real timestamped submission via acceptAnalysis.
-Accepted analysis is distinct from confirmed persistence. New After Buying inventory creation remains pending until a user supplies food details.
+Accepted analysis is distinct from confirmed persistence. The Phase 4A backend accepts explicit food details; connecting a new-food input form and Member 2's real scanner remains pending.
 AppUiData.isLoading/error are displayed in the main scaffold. Adapters should also use ScannerUiState for scanner-specific loading/error presentation.
 A confirmed operation updates snapshots from Member 3; the UI does not fabricate a replacement scan or claim a notification was scheduled.

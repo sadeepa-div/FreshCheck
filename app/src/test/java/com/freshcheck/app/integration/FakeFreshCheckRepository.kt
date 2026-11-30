@@ -4,6 +4,7 @@ import com.freshcheck.app.data.local.entity.*
 import com.freshcheck.app.data.repository.*
 import com.freshcheck.app.ui.insights.*
 import com.freshcheck.app.ui.myfood.FoodItemUi
+import com.freshcheck.app.ui.myfood.FoodScanUi
 import com.freshcheck.app.ui.scan.ScanSubmission
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.*
@@ -20,11 +21,30 @@ class FakeFreshCheckRepository : FreshCheckRepository {
     var failure: DatabaseResult.Failure? = null
     var barrier: CompletableDeferred<Unit>? = null
     var saved: ScanSubmission? = null
+    var creationDetails: FoodCreationDetails? = null
     private var scanCount = 0
     override fun observeActiveFood() = inventorySource
     override fun observeAllFood(): Flow<List<FoodItemEntity>> = flowOf(emptyList())
     override suspend fun findFood(id: String) = DatabaseResult.Success(food.value.firstOrNull { it.id == id })
     override suspend fun insertFood(item: FoodItemUi) = change("insert") { food.value += item }
+    override suspend fun createFoodFromScan(details: FoodCreationDetails, submission: ScanSubmission): DatabaseResult<CreatedFoodFromScan> {
+        calls += "create"
+        barrier?.await()
+        failure?.let { return it }
+        val event = requireNotNull(submission.scannedAt)
+        val ids = CreatedFoodFromScan("created-food-${++scanCount}", "stored-$scanCount")
+        val at = LocalDateTime.ofInstant(event, ZoneOffset.UTC)
+        val result = submission.result
+        food.value += FoodItemUi(ids.foodId, details.name, details.category, details.quantity,
+            details.unit, details.storage, details.added, details.recheck,
+            listOf(FoodScanUi(ids.scanId, at, result.condition, result.confidence, result.imageUri)),
+            details.notes, details.isDemo, details.produceId)
+        history.value += ScanHistoryRecord(ids.scanId, result.produceName, result.category, at,
+            result.condition, result.confidence, submission.request.mode, ids.foodId, result.imageUri, result.guidance)
+        saved = submission
+        creationDetails = details
+        return DatabaseResult.Success(ids)
+    }
     override suspend fun updateFood(item: FoodItemUi) = change("edit") { food.value = food.value.map { if (it.id == item.id) item else it } }
     override suspend fun deleteFood(id: String) = change("delete") { food.value = food.value.filterNot { it.id == id } }
     override suspend fun markUsed(id: String) = outcome(id, FoodOutcome.Used)

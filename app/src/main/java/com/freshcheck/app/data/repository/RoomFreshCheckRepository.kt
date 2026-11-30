@@ -39,6 +39,18 @@ class RoomFreshCheckRepository(
         food.insert(item.toEntity(clock.instant()))
     }
 
+    override suspend fun createFoodFromScan(details: FoodCreationDetails, submission: ScanSubmission) = operation {
+        val now = clock.instant()
+        val records = foodCreationRecords(details, submission, UUID.randomUUID().toString(),
+            UUID.randomUUID().toString(), now, LocalDate.now(clock))
+        database.withTransaction {
+            food.insert(records.food)
+            // ABORT + unique requestId: a failed/duplicate scan rolls back the new food too.
+            scans.insert(records.scan)
+            CreatedFoodFromScan(records.food.id, records.scan.id)
+        }
+    }
+
     override suspend fun updateFood(item: FoodItemUi) = operation {
         validateFood(item)
         database.withTransaction {

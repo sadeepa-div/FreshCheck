@@ -109,7 +109,7 @@ ScannerFlow forwards the accepted submission intact so its timestamp is not lost
 the existing result screen. Real Before Buying results have a save-history action; rescans save
 against the same food ID. No replacement food ID is generated.
 
-A new After Buying scan cannot currently create inventory:
+The current result-screen flow cannot create new After Buying inventory:
 - Member 2's capture/inference integration is absent; only the labelled demo runs.
 - The result UI has no new-food quantity, unit, storage or date-added inputs.
 - A re-check date is optional and must not be inferred from visible condition.
@@ -123,6 +123,96 @@ to a new UI form by this phase.
 
 Image ownership remains a Member 2/3 integration dependency: Phase 2 stores URI references
 only and does not obtain durable grants, copy images or delete files.
+
+## Phase 4A — Atomic new food and initial scan backend
+
+Implemented on Member 3's feature/database-reminders branch. This is backend preparation,
+not a connected scanner or a completed new-food input screen.
+
+### Command and transaction
+
+FoodCreationDetails is a command DTO under data/repository, separate from UI/Room models.
+It requires explicit name, category, quantity, unit, storage and added LocalDate. Optional
+recheck, notes and canonical produceId retain their supplied values. isDemo provenance must
+be preserved by future adapters. No quantity, storage, date, produce identity or reminder
+time is inferred from the photograph.
+
+FreshCheckRepository.createFoodFromScan(details, submission) returns
+DatabaseResult<CreatedFoodFromScan>, containing the committed foodId and scanId.
+RoomFreshCheckRepository:
+
+1. Validates both inputs against existing food edit rules and production provenance rules.
+2. Requires AfterBuying, null rescanFoodId, and a non-null, non-future actual scannedAt.
+3. Generates separate UUIDs for the Active food and its initial scan.
+4. Inserts food then scan in one Room transaction with existing ABORT/unique-request rules.
+5. Returns the IDs only after commit; a failed scan insert rolls back the food insert too.
+
+The requestId and mode are preserved; rescanFoodId stays null in the original request.
+Both stored foodId and originalFoodId reference the new food. The scan snapshot preserves
+the original scanner name/category/canonical ID, condition, nullable confidence, image URI,
+guidance and event time. User-confirmed inventory identity is separate. Conflicting non-null
+canonical IDs are rejected rather than silently reassigned. Null canonical IDs are not filled
+from guesses. Event instants use the existing millisecond database precision.
+
+No schema, migration, destructive fallback, dependency or sample seed was added.
+No reminder definitions/outcomes are created. A date-only re-check does not schedule work.
+Existing Used/Discarded/Delete retention and reminder behavior remain unchanged.
+
+### ViewModel boundary and lifecycle
+
+FreshCheckViewModel.createFoodFromScan first requires the exact current accepted payload,
+rejecting closed/replaced requests, altered submissions and consumed request IDs.
+It then uses the same off-main-thread serialized command path as existing mutations.
+The shared command implementation preserves typed IDs and structured DatabaseResult errors;
+existing UI mutation callbacks still receive UiOperationResult with their original semantics.
+The default clock now uses the device zone, matching the repository's local-date validation;
+event times remain Instants. Tests inject explicit clocks/zones.
+
+Successful creation consumes the request for the ViewModel lifetime, including after history
+clearing. SQLite's unique requestId handles retries/concurrent writers while that history row
+exists, including after restart. Explicit history deletion removes that durable uniqueness
+record, as documented in Phase 1. No arbitrary age-based scan expiry was introduced:
+UI staleness is request/payload identity; the repository has no navigation-session authority.
+
+Future callers must use a lifecycle-owned coroutine and cancel it when their screen/request
+is abandoned. Cancellation propagates without a success callback. Cancellation or process death
+after a database commit can leave committed records without a delivered completion; Room
+observations remain authoritative. Never use separate insertFood and saveScan calls for this
+creation flow, and never rewrite rescanFoodId to force the existing rescan path.
+
+### Remaining integration work
+
+Member 2 still owns capture/gallery, decoding/orientation, preprocessing policy, inference,
+validated class mapping and timestamped result delivery. The future new-food form must collect
+explicit food details and call this ViewModel entry point. It should use returned foodId for
+navigation and offer existing explicit reminder UI only after creation succeeds.
+No new form, navigation, AppIntegrationActions callback or fake production result was connected.
+The current Save to My Food action remains visibly pending. Image URI ownership/durable access
+is still a Member 2/3 handoff requirement; only URI strings are persisted.
+
+### Phase 4A tests and validation
+
+FoodCreationMapperTest covers independent food/scan identity, optional fields, provenance,
+existing field validation, modes/rescans, canonical-ID disagreement and explicit date/time handling.
+FoodCreationViewModelTest uses an isolated fake repository for accepted payloads, Flow updates,
+failures/retries, stale/duplicate input, serialization, cancellation and loading/zone boundaries.
+FoodCreationDatabaseTest uses isolated in-memory Room databases plus one uniquely named
+test-owned file database for atomicity, failure rollback, concurrent duplicates, Flow updates,
+restart durability and existing retention behavior. It does not open freshcheck.db.
+
+Validation on November 30, 2026 used process-local JAVA_HOME=F:\android studio\jbr:
+
+- :app:assembleDebug — passed.
+- :app:testDebugUnitTest — passed, including eight new mapper tests and eleven new ViewModel
+  tests, together with the existing JVM regression suite.
+- :app:assembleDebugAndroidTest — passed compilation and packaging. Eight new Room tests
+  compiled; Android instrumented tests were NOT RUN.
+- The combined Gradle run completed successfully in 46 seconds (76 tasks; 16 executed).
+- git diff --check — passed.
+
+Android runtime execution is deferred; no emulator startup or disk cleanup was performed.
+Existing WorkerFactory parameter-name warnings remain in Phase 3 Android tests.
+No schema/Gradle/UI source changes were necessary. All changes remain for manual Git review.
 
 ## Demo and reminder boundaries
 

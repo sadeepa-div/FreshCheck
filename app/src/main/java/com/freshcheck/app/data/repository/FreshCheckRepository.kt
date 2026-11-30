@@ -14,6 +14,8 @@ interface FreshCheckRepository {
     fun observeAllFood(): Flow<List<FoodItemEntity>>
     suspend fun findFood(id: String): DatabaseResult<FoodItemUi?>
     suspend fun insertFood(item: FoodItemUi): DatabaseResult<Unit>
+    /** New After Buying only: commit explicit food details and its original scan together. */
+    suspend fun createFoodFromScan(details: FoodCreationDetails, submission: ScanSubmission): DatabaseResult<CreatedFoodFromScan>
     suspend fun updateFood(item: FoodItemUi): DatabaseResult<Unit>
     suspend fun deleteFood(id: String): DatabaseResult<Unit>
     suspend fun markUsed(id: String): DatabaseResult<Unit>
