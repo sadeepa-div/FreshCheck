@@ -1,4 +1,4 @@
-# Image persistence — Phases 4B.1–4B.5
+# Image persistence — Phases 4B.1–4B.6A
 
 ## Scope
 
@@ -8,12 +8,14 @@ Phase 4B.3 adds independently callable read-only Room reference tracking on top 
 records. Only SELECT operations were added to ScanRecordDao; no production flow is wired to the
 tracker. Phase 4B.4 adds independently callable, non-destructive retention planning and recovery
 inspection. Phase 4B.5 adds durable URI identity registration, private read-only publication and an
-explicit production Room reference-resolver factory. There is no orphan sweep, finalized-image
-deletion, automatic lease release or FileProvider. The manifest adds a non-exported ContentProvider
-with URI grants disabled. Room schema/version, backup rules, scanner, repository save/delete,
-UI, startup, WorkManager, ViewModel acceptance, navigation, CameraX and LiteRT remain unchanged.
-Earlier sections describe historical phase boundaries; the Phase 4B.5 section supersedes earlier
-statements that URI publication is unimplemented.
+explicit production Room reference-resolver factory. Phase 4B.6A adds an explicitly invoked backend
+coordinator using accepted ViewModel persistence, exact Room read-back and confirmed lease release.
+There is no orphan sweep, finalized-image deletion, unattended recovery release or FileProvider.
+The Phase 4B.5 manifest declares a non-exported ContentProvider with URI grants disabled.
+Room schema/version, backup rules, scanner, repository save/delete implementation, UI, startup,
+WorkManager, ViewModel acceptance, navigation, CameraX and LiteRT remain unchanged.
+Earlier sections describe historical phase boundaries; Phases 4B.5 and 4B.6A supersede their
+statements that URI publication and exact commit inspection are unimplemented.
 
 ## Contracts and ownership
 
@@ -820,6 +822,146 @@ was performed, and no real photograph or production database was used by tests. 
 is not proof of OS process-kill/reboot behavior; codecs, native publication, provider transport,
 renderer and Room behavior still need device execution. No actual external-app access test was
 run; manifest privacy, same-UID enforcement and disabled grants define the boundary.
+
+## Phase 4B.6A — Managed image and accepted Room persistence coordination
+
+### Explicit backend API and prerequisites
+
+ManagedScanPersistenceCoordinator.create(context, owner, database) creates an isolated backend
+adapter. The database MUST be the same instance backing owner's RoomFreshCheckRepository.
+Construction adds no startup job, UI callback, scanner/demo wiring, image import or inference.
+
+save(ManagedScanSave(submission, image, lease, newFood)) takes already imported bytes, an existing
+durable pending lease and an already published URI in the EXACT previously accepted submission.
+newFood is supplied only for new After Buying creation. No request ID, mode, rescanFoodId, actual
+scannedAt, imageUri, result or user food detail is generated, changed or inferred by coordination.
+Call the existing owner's onScanRequest/acceptAnalysis flow first. This coordinator never accepts
+analysis on the caller's behalf.
+
+The public factory's mutation adapter calls ONLY FreshCheckViewModel.saveScan or
+createFoodFromScan. Their current accepted-payload equality, stale/closed/consumed request checks,
+loading state, validation, serialized commands, Room transactions and existing reminder
+reconciliation remain intact. There is no public callback that can substitute a direct repository
+write and bypass acceptance.
+
+Supported paths:
+- standalone Before Buying -> existing saveScan transaction, no food row;
+- existing-food rescan -> existing addScanToFood path, preserving its stable food ID;
+- new After Buying -> existing atomic food plus initial scan path with explicit FoodCreationDetails.
+
+### Verification, confirmation and release
+
+1. Reject demo/invalid input, missing/future/out-of-range actual event times, a mismatched lease
+   request or image, and the wrong new-food input shape before any mutation.
+2. Read the authoritative registry and require the exact ManagedScanImage metadata for the
+   supplied URI. Verify current owned bytes. Inspect the exact lease token and all identity fields;
+   it must be Pending. Missing, corrupt or warning-bearing evidence blocks a save.
+3. Inspect Room by its unique requestId. Existing, conflicting or unavailable evidence blocks
+   mutation replay. Repeated attempted requests are blocked within this coordinator instance.
+4. Idempotently confirm publication using the existing publisher; the returned URI must equal
+   the accepted submission's original URI. Never silently replace it.
+5. Invoke the existing accepted-analysis ViewModel persistence path once.
+6. Require its confirmed transaction acknowledgement AND fresh exact Room evidence, verified
+   bytes, authoritative URI mapping and the same pending lease. For new-food creation, also
+   require that returned IDs match the read-back IDs.
+7. Only then call the existing lease release operation, which updates retained ownership metadata,
+   not image data. Re-read the exact Released record before returning normal success.
+
+Results:
+- Confirmed(receipt): acknowledged persistence, exact Room record observed, release succeeded
+  and the durable Released state was re-read.
+- Rejected(message): this invocation attempted neither database mutation nor lease release.
+- ReconciliationRequired(message, databaseAcknowledged, inspection): some boundary is uncertain,
+  conflicting or already attempted. This is not normal save completion and never triggers retry.
+  databaseAcknowledged reports only the ViewModel response, not independent durable release.
+- Cancellation propagates. After entering the mutation boundary, ManagedScanSaveCancelled adds
+  request identity/reconciliation context; a canceled parent Job may expose its own cancellation
+  cause instead. No canceled invocation reports normal success or initiates compensation.
+
+A failed or canceled release may already have durably marked the lease Released. Do not claim
+that every failed acknowledgement guarantees Pending state; use read-only inspection. No code
+deletes or reacquires a lease, image, identity, staging artifact, scan, food or external source.
+
+### Exact Room inspection and read-only recovery
+
+ScanRecordDao.findByRequestId adds one parameterized SELECT using the existing unique request
+index. RoomScanCommitInspector reads the scan and linked food in one read-only Room transaction.
+No Room schema/version change, migration, extra table, upsert or replacement is introduced.
+
+Confirmation compares ALL persisted scan snapshot fields, not just a request ID, image URI,
+reference count or active-inventory projection. It preserves the original submitted timestamp
+and compares only at the existing database's epoch-millisecond precision. Display-only timestamp
+labels are not persisted and cannot be reconstructed as evidence.
+
+For a new After Buying operation, the current linked food must also match the supplied explicit
+details. Missing/detached food, edited details or conflicting associations are not silently accepted.
+Used/Discarded status alone does not erase an otherwise exact retained record; no active-food
+filter is used for commit discovery.
+
+coordinator.inspect(input) is read-only: it checks registry, bytes, lease and exact Room evidence.
+It never republishes, saves, retries, releases, repairs or deletes. It is safe to call on a recreated
+coordinator after a lost response. Existing exact rows remain observations, not authority to
+replay a mutation or automatically release a pending lease.
+
+### Scope and unresolved crash windows
+
+This is NOT one atomic filesystem/Room transaction and NOT the future global cleanup protocol.
+The local coordinator mutex serializes only its own invocations. Existing imports, publication,
+other coordinators, lease callers, direct repository writes and history/deletion paths do not all
+share it. A Room confirmation is a point-in-time read, not writer exclusion through lease release.
+Concurrent later history changes remain possible; cleanup is still disabled and image bytes remain.
+Registry, image, lease and Room checks are separate observations, not one jointly atomic snapshot.
+
+The in-memory attempted-request set is deliberately NOT described as durable intent logging.
+It prevents automatic replay within one instance after an uncertain mutation, even if its current
+Room row is absent. Across process death, version 1 has no accepted-submission/operation ledger.
+A missing row can mean never committed, deleted/cleared history, restored data or another
+incomplete state. The pending lease records requestId/image only, not the full accepted payload,
+food details or mode. Those inputs cannot be recovered or invented from a lease alone.
+
+Import-to-lease, uncertain Room acknowledgement, commit-before-release and release-before-response
+windows remain. If full intended input is unavailable after restart, or current food/history was
+edited/deleted, reconciliation may be unresolvable under these contracts: retain evidence and
+report the gap. Never infer rollback or abandonment from NotFound, timestamps or reference counts.
+No automatic restart release, mutation retry, image deletion or orphan sweep is implemented.
+ScanImageRetentionPlan.deletionAuthorized remains false; backup/restore settings are unchanged.
+
+Member 2 still owns real acquisition, inference, event timing and the original immutable request/
+submission handoff. Member 1 still owns creation-form input and result navigation. Neither branch,
+UI, CameraX, LiteRT nor reminder scheduling is changed by this phase.
+
+### Phase 4B.6A validation
+
+Validation on November 30, 2026:
+
+- :app:assembleDebug — passed.
+- :app:testDebugUnitTest — passed: 290 tests, zero failures, zero skipped (245 existing + 45 new).
+  New coverage includes 31 coordinator tests, eight exact Room-inspection tests using synthetic
+  read ports, and six tests through the REAL accepted-analysis ViewModel with an isolated fake
+  repository. Cases cover all three save paths, payload/identity/lease mismatch, demo rejection,
+  invalid timestamps/details, duplicates, canceled preparation/mutation/release, stale or absent
+  acceptance, loading, publication/verification failures, Room errors/conflicts, lost acknowledgements,
+  release failures/warnings, uncertain durable release, and read-only recovery.
+- :app:assembleDebugAndroidTest — passed compilation/packaging of 11 new instrumented tests.
+  They use generated PNGs, isolated filesDir/in-memory Room and the real ViewModel/repository:
+  standalone, rescan, creation, unaccepted/mismatched inputs, commit-then-lost-response, failed
+  release, canceled acknowledgement after real commit, missing images, closed Room and duplicates.
+  Recovery assertions check byte-for-byte preservation of synthetic files.
+- :app:lintDebug — passed: zero errors and 34 nonfatal warnings; no lint finding references
+  the new coordination/inspection/model/fixture/test files. No suppression or baseline was added.
+- git diff --check — passed; new untracked files were also inspected for whitespace/conflict markers.
+
+The initial JVM run had one test assertion failure: cancellation of a Deferred can expose its
+parent JobCancellationException rather than the inner context wrapper. The assertion was corrected
+to require CancellationException and verify no release/replay. The corrected full suite passed.
+One shell-tool response timed out; no shell session remained active. Final validation through
+Android Studio's Gradle tool completed successfully with all four requested tasks, and the
+generated JVM report independently records 290 passed, zero skipped and zero failed.
+
+Android instrumentation runtime execution is NOT RUN. Compilation is not proof of native Room,
+filesystem, provider, process-kill or reboot behavior. No emulator was started, no disk cleanup
+was performed, and tests used no real photograph or production database. Room v1 schema and
+backup/restore configuration remain unchanged.
 
 ## References
 

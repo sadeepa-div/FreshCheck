@@ -100,6 +100,23 @@ Unknown/legacy/modified references remain unresolved; corrupt registry reads bec
 A registered image with missing bytes remains mapped for retention, but is unreadable. Never
 interpret registry resolution or zero Room references as deletion permission. No cleanup is enabled.
 See IMAGE_PERSISTENCE.md, Phase 4B.5, for staging preservation, backup/restore and recovery limits.
+
+Phase 4B.6A adds an EXPLICIT backend adapter:
+ManagedScanPersistenceCoordinator.create(context, owner, database), where database is the SAME
+Room database backing the owner's repository. It is not installed into the demo scanner.
+After the existing owner accepts the exact original real submission, call save with
+ManagedScanSave(submission, managedImage, durablePendingLease, optionalExplicitFoodCreationDetails).
+The coordinator never rewrites the URI or accepts a result itself. It calls only the existing
+ViewModel saveScan/createFoodFromScan paths, preserving accepted-analysis validation.
+
+Normal Confirmed requires an acknowledged transaction, a matching authoritative Room scan
+(and new-food record for creation), verified image/URI/lease identity, and a re-read durable lease
+release. ReconciliationRequired is not a save-complete UI event or permission to retry. Cancellation
+has no success acknowledgement. A failed release response can conceal a durable Released state.
+inspect(input) only reads registry, image, lease and Room; it never retries or releases anything.
+Full intended payload/food details are required for exact reconciliation and cannot be reconstructed
+from the lease alone. Missing history after restart is not proof of rollback. There is no global
+writer lock, durable operation ledger or atomic filesystem/Room transaction in this phase.
 Selected produceId is carried to nutrition. Supply a verified NutritionProfile for that ID; otherwise show a pending state.
 The generic nutrition demo is explicitly synthetic. Neither nutrient content nor a serving mass is measured from camera pixels.
 

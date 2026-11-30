@@ -14,6 +14,9 @@ interface ScanRecordDao {
     fun observeForFood(foodId: String): Flow<List<ScanRecordEntity>>
     @Query("SELECT * FROM scan_records WHERE id = :id")
     suspend fun findById(id: String): ScanRecordEntity?
+    /** Unique request identity; read-only confirmation, never an upsert or retry instruction. */
+    @Query("SELECT * FROM scan_records WHERE requestId = :requestId COLLATE BINARY")
+    suspend fun findByRequestId(requestId: String): ScanRecordEntity?
     /** Exact persisted text, across ALL scan history. No URI normalization or inventory join. */
     @Query("SELECT COUNT(*) FROM scan_records WHERE imageUri = :reference COLLATE BINARY")
     suspend fun countImageReferences(reference: String): Long
