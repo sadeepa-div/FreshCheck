@@ -18,7 +18,7 @@ sealed interface ScanImageReferenceResolution {
 }
 
 /**
- * Future URI publication/identity adapter. Must be read-only and stable for one inspection.
+ * Read-only identity adapter. PersistentScanImagePublication resolves exact durable registrations.
  * Never guess managed identity from a filename, UUID substring, URI scheme or a demo reference.
  * Managed metadata must later be verified separately through ScanImageStore.
  */
@@ -26,7 +26,7 @@ fun interface ScanImageReferenceResolver {
     suspend fun resolve(reference: String): ScanImageReferenceResolution
 }
 
-/** No final URI format/provider exists yet. Every non-null stored value remains unresolved. */
+/** Conservative fallback for callers without the production identity registry. Never adopts legacy values. */
 object UnresolvedScanImageReferenceResolver : ScanImageReferenceResolver {
     override suspend fun resolve(reference: String) = ScanImageReferenceResolution.Unresolved
 }

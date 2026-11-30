@@ -40,7 +40,8 @@ enum class ScanImageError {
     InvalidRequest, UnsupportedSource, PermissionDenied, UnreadableSource, EmptySource,
     TooLarge, UnsupportedImage, InsufficientStorage, StorageFailure, UnsafePath,
     NameCollision, InvalidReference, MissingImage, IntegrityMismatch, ReadFailure,
-    InvalidLease, LeaseNotFound, CorruptJournal, JournalUnavailable, JournalFull, UnsupportedJournalVersion
+    InvalidLease, LeaseNotFound, CorruptJournal, JournalUnavailable, JournalFull, UnsupportedJournalVersion,
+    IdentityUnavailable, CorruptIdentity, IdentityConflict, UnsupportedIdentityVersion
 }
 enum class ScanImageWarning { TemporaryCleanupPending }
 sealed interface ScanImageResult<out T> {
@@ -64,7 +65,7 @@ interface ScanImageStore {
     suspend fun <T> read(image: ManagedScanImage, block: (InputStream) -> T): ScanImageResult<T>
 }
 
-/** FUTURE contract only. No authority, FileProvider, URI grant, or publisher implementation yet. */
+/** Durable publication is implemented by PersistentScanImagePublication; publication is not a Room save or lease. */
 interface ScanImageUriPublisher {
     /** Must first verify ownership and return a tested content/file URI for ProduceImage. */
     suspend fun publish(image: ManagedScanImage): ScanImageResult<String>

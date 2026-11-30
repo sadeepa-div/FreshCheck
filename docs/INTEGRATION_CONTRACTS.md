@@ -86,6 +86,20 @@ AppUiData.reminderData and AppIntegrationActions.reminders supply the separate r
 
 ProduceImage receives local content/file URIs, decodes off main thread with downsampling and uses an illustration on missing/unreadable input.
 Member 2/3 owns durable URI permissions, retention and deletion. Remote URLs are not downloaded.
+
+Phase 4B.5 provides PersistentScanImagePublication.create(context).publish(managedImage) for
+verified private images. Persist only its confirmed content://<applicationId>.scanimages/v1/<id>
+result as imageUri; ManagedScanImage itself is not a URI. Publish before acceptAnalysis so exact
+payload equality is preserved. Publication is separate from import, pending lease acquisition,
+analysis acceptance and Room commit; it confirms none of those other operations.
+
+The private read-only provider allows same-UID reads without external URI grants and re-verifies
+bytes on each open. Its registry persists exact ID/format/byteCount/SHA-256 metadata across object
+and process recreation. RoomScanImageReferences.create(context, dao) uses the authoritative resolver.
+Unknown/legacy/modified references remain unresolved; corrupt registry reads become Mapping errors.
+A registered image with missing bytes remains mapped for retention, but is unreadable. Never
+interpret registry resolution or zero Room references as deletion permission. No cleanup is enabled.
+See IMAGE_PERSISTENCE.md, Phase 4B.5, for staging preservation, backup/restore and recovery limits.
 Selected produceId is carried to nutrition. Supply a verified NutritionProfile for that ID; otherwise show a pending state.
 The generic nutrition demo is explicitly synthetic. Neither nutrient content nor a serving mass is measured from camera pixels.
 

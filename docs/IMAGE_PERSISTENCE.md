@@ -1,4 +1,4 @@
-# Image persistence — Phases 4B.1–4B.4
+# Image persistence — Phases 4B.1–4B.5
 
 ## Scope
 
@@ -7,10 +7,13 @@ Phase 4B.1 provides app-private image storage; Phase 4B.2 provides durable pendi
 Phase 4B.3 adds independently callable read-only Room reference tracking on top of existing scan
 records. Only SELECT operations were added to ScanRecordDao; no production flow is wired to the
 tracker. Phase 4B.4 adds independently callable, non-destructive retention planning and recovery
-inspection. There is no orphan sweep, finalized-image deletion, automatic lease release or FileProvider.
-Existing scanner, repository save/delete, UI, startup and WorkManager behavior is unchanged.
-Manifest, permissions, Room schema/version, ViewModel acceptance, navigation, CameraX and LiteRT
-are unchanged. Historical validation and phase-specific guarantees are documented below.
+inspection. Phase 4B.5 adds durable URI identity registration, private read-only publication and an
+explicit production Room reference-resolver factory. There is no orphan sweep, finalized-image
+deletion, automatic lease release or FileProvider. The manifest adds a non-exported ContentProvider
+with URI grants disabled. Room schema/version, backup rules, scanner, repository save/delete,
+UI, startup, WorkManager, ViewModel acceptance, navigation, CameraX and LiteRT remain unchanged.
+Earlier sections describe historical phase boundaries; the Phase 4B.5 section supersedes earlier
+statements that URI publication is unimplemented.
 
 ## Contracts and ownership
 
@@ -48,15 +51,14 @@ Managed root/file symlinks and canonical path escape are rejected.
 
 ManagedScanImage is the stable, opaque reference for reopening through the implemented store.
 It is NOT itself a content:// or file:// URI and must not be passed to ProduceImage or stored
-as ScanSubmission.result.imageUri. ScanImageUriPublisher is an unimplemented publication port.
+as ScanSubmission.result.imageUri. Phase 4B.5 implements ScanImageUriPublisher using
+PersistentScanImagePublication; see the current contract below.
 
-Proposed later contract: a private provider with an agreed authority such as
-com.freshcheck.app.scanimages and a narrowly scoped managed-image path. Member 2/3 must agree
-that namespace and obtain approval before changing the manifest/provider configuration.
-A future publisher must verify the reference and return a renderer-supported URI.
-No final ContentResolver/ProduceImage compatibility is implemented or tested by this stage.
-Android tests exercise borrowed content:// SOURCES via a test-only wrapped provider, not a
-managed output provider and not real gallery permission persistence.
+Phase 4B.5 declares the private <applicationId>.scanimages provider and /v1/<image-id> namespace.
+The publisher verifies owned bytes before durably registering an app-readable URI. Android tests
+now define output-provider and ProduceImage compatibility coverage in isolated test directories;
+actual Android runtime execution remains outstanding. Source-provider tests still do not prove
+real gallery permission persistence. See Phase 4B.5 for exact publication and resolution guarantees.
 
 ## Import algorithm
 
@@ -142,9 +144,9 @@ Member 3 owns private asset storage and later database association/retention/rec
 
 - Abandoned-import recovery and safe coordination with the implemented durable lease journal.
 - Safe reference-aware retention across ALL scan history, using the Phase 4B.3 read-only tracker
-  plus future writer coordination, URI mapping and ownership checks.
+  plus future writer coordination, the Phase 4B.5 URI registry and fresh ownership checks.
 - Repository save/delete coordination; Room and files cannot share one atomic transaction.
-- Stable URI publisher/provider authority and manifest approval.
+- Connect the implemented URI publisher/provider to the future scanner submission workflow.
 - Missing-image reporting and legacy external URI behavior.
 - Backup/restore and cloud/device-transfer policy. Existing default backup rules are unchanged;
   filesDir content may be eligible when the store is eventually used. Private storage is not
@@ -627,7 +629,7 @@ or lease can appear immediately after that reinspection too. Cancellation propag
 Room/lease reads, verification and mutex waits without an acknowledged successful plan.
 Read failures remain visible, and no partial failure is interpreted as permission to delete.
 
-### Phase 4B.5 prerequisites (not implemented)
+### Future destructive cleanup prerequisites (not implemented)
 
 Before any destructive cleanup may be enabled, the next design must establish and test:
 
@@ -692,6 +694,132 @@ process-local JAVA_HOME=F:\android studio\jbr:
 Android instrumentation is NOT RUN; APK compilation is not device/runtime verification.
 Native Android symlinks/codecs and Room retention/concurrency still require final device testing.
 No emulator was started, no real photograph was accessed, and no disk cleanup was performed.
+
+## Phase 4B.5 — Durable identity, private URI publication and production resolution
+
+### Public entry points and lifecycle
+
+PersistentScanImagePublication.create(applicationContext) implements both ScanImageUriPublisher
+and ScanImageReferenceResolver. Construction is lazy: filesDir access and all registry/store IO
+occur on Dispatchers.IO. No startup job, scanner callback, Room mutation or lease operation is added.
+
+- publish(image) first verifies owned bytes with ScanImageStore.verify, then durably registers
+  the exact metadata and returns content://<applicationId>.scanimages/v1/<image-id>.
+- resolve(reference) accepts only an exact canonical reference backed by its committed record.
+  It returns Managed with the original ID, format, byteCount and SHA-256. It never reconstructs
+  metadata from the URI or filename, probes external providers, or returns External.
+- Unknown, legacy, malformed, differently encoded, queried, fragmented, alternate-authority and
+  unregistered references remain Unresolved. Existing Room URI text is never rewritten.
+- Corrupt/unreadable/unsupported records throw a mapping error through the existing Room adapter,
+  rather than producing a successful empty reference count. Cancellation propagates.
+- Resolution is metadata association, not proof of current bytes. A missing or changed image
+  retains its authoritative association, protecting history; publication and provider reads fail.
+- RoomScanImageReferences.create(context, scanRecordDao) explicitly selects this production
+  resolver. The context-free constructor keeps its conservative unresolved default.
+  No existing app flow is silently switched to a new resolver.
+
+The provider reloads registry state on each access; URI readability does not depend on an
+Activity, ViewModel, singleton map or persisted external URI grant. Recreating graph/provider
+objects simulates restart in instrumentation; actual OS process-kill/reboot testing remains
+a separate device-validation task.
+
+### Append-only identity registry
+
+ScanImageIdentityRegistry reserves filesDir/scan_image_identities_v1. Each image ID has one
+immutable <id>.identity record containing magic, format version, exact URI and all ManagedScanImage
+metadata, followed by a SHA-256 checksum. Reads are bounded to 2048 bytes, reject trailing data,
+invalid metadata, mismatched URI/ID/authority and unsupported versions. The checksum detects
+accidental corruption; it is not authentication against malicious code already running as the app.
+
+Registration writes a unique .register-*.part, syncs and closes it, then atomically creates the
+committed record using a no-replace hard link. Duplicate exact publications reuse the original URI
+without writing. Conflicting metadata for an existing ID is rejected and never overwrites its record.
+Competing writers use no-replace publication; a losing writer accepts only an exact existing match.
+
+All staging metadata is intentionally preserved, including successful and interrupted attempts.
+This phase deletes no registry record or staging file. Staging is never parsed as a registration,
+replayed, repaired or used to infer ownership. A retry after pre-commit failure may publish from
+a fresh staging entry. A retry after an uncertain commit reloads and confirms the exact record.
+Failure/cancellation can leave registered metadata without acknowledgement; it does not authorize
+discarding the image or releasing its lease. Staging/record growth needs a later coordinated policy.
+
+The root and selected child paths reject symlinks and canonical escapes; only an explicit
+NoSuchFileException means absent. Unreadable storage is not an empty registry. Publication
+serialization is process-local, not a shared cleanup lock. Unsupported hard links fail
+without a copy/overwrite fallback. File sync plus atomic publication covers ordinary process
+termination, not every sudden power failure or storage/backup inconsistency.
+
+### Private provider and renderer compatibility
+
+ManagedScanImageProvider is declared under <applicationId>.scanimages with exported=false and
+grantUriPermissions=false. There are no grant patterns, custom sharing permissions, exposed
+filesystem paths, directory listings or broad FileProvider roots. Every implemented entry point
+checks the Binder caller UID; this provider is strictly same-UID, not an external sharing API.
+Insert/update/delete and every open mode except exactly r are rejected.
+
+Opening requires an authoritative record and successful current store verification. The provider
+streams through a reliable read-only pipe using ScanImageStore.read, which verifies again.
+At most two pipes are active; excess opens fail for retry rather than accumulating unbounded
+descriptors. Cancellation signals and closed readers stop copying. Stream failures are reported
+through the reliable pipe. Metadata queries expose only generated display name and recorded size;
+they are not availability assertions.
+
+ProduceImage already opens content URIs and downsamples on IO, so its UI/code remains unchanged.
+Its two decode passes reopen and verify independently. Missing/corrupt media retains the existing
+illustration fallback. Concurrent mutation by trusted same-UID code is outside an immutable store's
+guarantee; future deletion/repair must join a shared coordination protocol before being enabled.
+
+### Compatibility, backup and team handoff
+
+No Room schema/version change, migration, dependency, existing-row rewrite, external-source
+permission change, image deletion, lease release or cleanup executor is introduced.
+ScanImageRetentionPlan.deletionAuthorized remains false. The Phase 4B.4 inspector does not
+enumerate this new identity directory, and a valid identity does not prove a Room commit or abandonment.
+
+Backup/extraction configuration is unchanged. Identity records and retained staging under filesDir
+may be eligible under existing backup rules, alongside images and Room data. Restore may omit,
+truncate or restore different generations of these resources; package/authority changes can also
+leave old references unresolved. Missing records remain unresolved; corrupt records fail closed;
+missing bytes retain metadata but cannot be read. Do not reconstruct, delete or silently republish
+legacy identities after restore. Coordinated backup quotas/exclusions, restore reconciliation,
+power-loss durability and staging compaction remain future work.
+
+Member 2 must import real readable bytes, acquire ownership separately, publish the final display
+URI before submitting the immutable accepted analysis, and preserve requestId/mode/rescanFoodId
+and actual event time. This phase does not connect capture, gallery, EXIF normalization or inference.
+Member 1's creation form and result navigation remain separate. Room commit confirmation,
+import-to-lease recovery, commit-before-release reconciliation and shared writer exclusion remain
+required before any automatic cleanup can be considered.
+
+### Phase 4B.5 validation
+
+Validation on November 30, 2026 used process-local JAVA_HOME=F:\android studio\jbr and
+the unchanged Gradle/dependency configuration:
+
+- :app:assembleDebug — passed.
+- :app:testDebugUnitTest — passed, including 24 new publication/registry tests and the existing
+  221-test JVM suite. Coverage includes exact metadata, recreation, duplicates and competing
+  writers, conflicting identity, unknown/legacy/aliased references, missing/changed bytes,
+  corrupt/truncated/oversized/versioned records, path rejection, read/permission/quota/write/link
+  failures, interrupted writes, canceled resolution and uncertain post-commit reconciliation.
+- :app:assembleDebugAndroidTest — passed compilation and packaging of 11 new Android tests.
+  These cover generated PNG provider reads and decoding, recreated publication/provider objects,
+  the unchanged ProduceImage renderer, missing/changed bytes, unknown/corrupt registrations,
+  write/alias/traversal denial, native root/record symlinks, manifest privacy, cancellation, and
+  real isolated Room duplicate counts plus unresolved legacy references.
+- :app:lintDebug — passed with zero errors and 34 nonfatal warnings; no finding references
+  the new publication/registry/provider/test files. No baseline or suppression was added.
+- The complete implementation run passed in 56 seconds (85 tasks, 23 executed). After adding
+  native-path and visible-renderer assertions, the final combined run also passed; unchanged
+  application/JVM outputs were up-to-date while the Android tests and lint were rebuilt.
+- git diff --check — passed. New untracked Kotlin files were separately inspected for trailing
+  whitespace and conflict markers.
+
+Android instrumentation runtime execution is NOT RUN. No emulator was started, no disk cleanup
+was performed, and no real photograph or production database was used by tests. Object recreation
+is not proof of OS process-kill/reboot behavior; codecs, native publication, provider transport,
+renderer and Room behavior still need device execution. No actual external-app access test was
+run; manifest privacy, same-UID enforcement and disabled grants define the boundary.
 
 ## References
 

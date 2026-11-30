@@ -17,6 +17,12 @@ class RoomScanImageReferences internal constructor(
     private val resolver: ScanImageReferenceResolver = UnresolvedScanImageReferenceResolver,
     private val io: CoroutineDispatcher = Dispatchers.IO
 ) : ScanImageReferences {
+    companion object {
+        /** Explicit production wiring; the context-free constructor remains conservative for legacy callers. */
+        fun create(context: android.content.Context, dao: ScanRecordDao): RoomScanImageReferences =
+            RoomScanImageReferences(dao, PersistentScanImagePublication.create(context))
+    }
+
     constructor(
         dao: ScanRecordDao,
         resolver: ScanImageReferenceResolver = UnresolvedScanImageReferenceResolver
