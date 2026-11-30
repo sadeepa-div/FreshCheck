@@ -1,4 +1,4 @@
-# Image persistence — Phases 4B.1–4B.6B
+# Image persistence — Phases 4B.1–4B.7
 
 ## Scope
 
@@ -11,7 +11,8 @@ inspection. Phase 4B.5 adds durable URI identity registration, private read-only
 explicit production Room reference-resolver factory. Phase 4B.6A adds an explicitly invoked backend
 coordinator using accepted ViewModel persistence, exact Room read-back and confirmed lease release.
 Phase 4B.6B adds durable fresh-request enrollment, exclusive attempt intent reservation and read-only
-restart evidence. There is no orphan sweep, finalized-image deletion, unattended recovery release or FileProvider.
+restart evidence. Phase 4B.7 adds integration verification only; it changes no production component.
+There is no orphan sweep, finalized-image deletion, unattended recovery release or FileProvider.
 The Phase 4B.5 manifest declares a non-exported ContentProvider with URI grants disabled.
 Room schema/version, backup rules, scanner, repository save/delete implementation, UI, startup,
 WorkManager, ViewModel acceptance, navigation, CameraX and LiteRT remain unchanged.
@@ -1141,6 +1142,109 @@ process-kill, reboot, power-loss or backup/restore verification. JVM tests recre
 journal/coordinator instances and exercise real private filesystem reservations; they do not
 claim an actual Android OS process was killed. No emulator was started or disk cleanup performed.
 Existing Room version 1 schema, registry/lease formats and backup rules remain unchanged.
+
+## Phase 4B.7 — Database, managed image and recovery integration verification
+
+### Baseline and coverage audit
+
+Work started on clean feature/database-reminders HEAD b1d89a6, matching its tracked origin
+(zero ahead/behind). The Phase 4B.6B baseline contains 338 JVM tests and 106 instrumentation
+methods; historical APK compilation is not treated as native runtime verification.
+
+| Area | Existing coverage retained | Phase 4B.7 gap filled |
+| --- | --- | --- |
+| Before Buying, creation and rescan | 17 combined coordinator instrumentation cases already exercise all three routes, accepted input, duplicates, uncertainty, legacy leases and recreation. | Strengthen the existing three success cases with independent assertions for requestId, mode, food/original association, event time at Room precision, URI, condition and confidence. |
+| Room unique index / atomic creation | FoodCreationDatabaseTest and FreshCheckDatabaseTest already cover unique requests, rollback, foreign keys and history/outcome retention with real Room fixtures. | Check uniqueness after a full managed save and trigger initial-scan rollback through the full accepted creation/coordinator path, retaining image/intent/lease evidence. |
+| Lease release ordering | Coordinator JVM ports and Android final-state assertions exist. | Intercept actual release and require acknowledged repository creation plus exact real Room read-back while the real lease is still Pending. |
+| Metadata failures | Store/lease/publication/attempt tests separately cover codecs, corruption, partial writes and cancellation; coordinator tests use synthetic ports. | Combine real private storage, identity/lease/attempt journals and ViewModel coordination on JVM; add corresponding native Room/decoder graph failure assertions. |
+| Retention compatibility | Existing native retention tests use synthetic URI-to-image mappings and test Used/Discarded/detached history. | Use the production registered-URI resolver after coordinated creation, persisted reminder definition and Used outcome; verify referenced and unsaved-pending assets are retained and deletion remains unauthorized. |
+
+No existing component, permission, database schema, dependency, test infrastructure, reminder policy
+or backup configuration was changed. No production bug was exposed by the executed JVM checks;
+no production fix was introduced speculatively. Existing focused cases were retained rather than
+copying their whole matrices into another suite.
+
+### Added JVM integration cases
+
+ManagedImageFilesIntegrationTest adds six executable JVM cases:
+
+- acceptedSaveCrossesAllRealFileComponentsAndSurvivesTheirRecreation;
+- realLeaseJournalCorruptionBlocksTheWriterAndPreservesAllFailureEvidence;
+- realIdentityCorruptionDoesNotBecomeUnknownOwnershipOrASave;
+- realPartialIntentWriteStrandsTheRequestWithoutTouchingOtherAssets;
+- lostResponseWithRealJournalsCannotReplayThroughAFreshAcceptedOwner;
+- anotherValidPublishedImageCannotReplaceTheAcceptedLeaseIdentity.
+
+These use the real InternalScanImageStore, ScanImageLeaseManager, PersistentScanImagePublication,
+identity/lease/attempt journal files, ManagedScanPersistenceCoordinator and ViewModel acceptance
+adapter. File sources and hash verification are real, and each test has an isolated temporary root.
+
+JVM limitations are explicit: the JPEG bytes are synthetic structural containers with a fake Android
+decode validator. The repository and commit-read boundary are synthetic because native Room/SQLite
+and BitmapFactory are not available in ordinary JVM tests. The fake commit boundary is not described
+as proof of a real Room transaction. Failure scenarios inject exceptions rather than filling disk.
+
+### Added native integration assertions
+
+ManagedScanPersistenceAndroidTest reuses its generated-PNG, isolated filesDir and in-memory Room
+fixture, actual ViewModel and repository. Ten new cases are compiled:
+
+- realReleaseRunsOnlyAfterAcknowledgedAtomicCreationAndExactReadBack;
+- atomicScanInsertRollbackPreservesManagedAssetsIntentAndPendingOwnership;
+- nativeRoomUniqueConstraintStillRejectsDirectDuplicateAfterCoordinatedSave;
+- changedAcceptedEventTimeIsRejectedWithoutSavingOrReleasing;
+- anotherAuthoritativePublishedUriCannotSaveAgainstTheWrongImageLease;
+- corruptIdentityRecordBlocksRoomAndPreservesCorruptionForInspection;
+- corruptLeaseSnapshotCannotBecomeAnEmptyOwnershipSuccessOrRoomSave;
+- corruptIntentAfterLostAtomicCreationAcknowledgementCannotReplayOrRelease;
+- partialIntentIoFailureLeavesRealRoomEmptyAndStagingEvidenceUntouched;
+- productionResolverRetentionAndTerminalFoodRemainCompatibleWithRoomV1.
+
+The rollback trigger exists only in each test-owned in-memory database. It demonstrates why
+a retained intent is not commit proof: the food insert rolls back with the failed scan, while the
+pending lease and reserved attempt remain. The lost creation response case retains both committed
+Room records and Pending ownership; later intent corruption cannot cause replay or automatic release.
+
+Preservation assertions compare pre-existing file paths and exact bytes, including borrowed
+synthetic originals, managed images and metadata staging. Only an acknowledged successful release
+may change the expected lease snapshot. Failed scenarios and read-only recovery must not remove,
+repair or rewrite existing evidence. Tests deliberately alter only their own synthetic records to
+simulate corruption and use scoped teardown for their unique test directories.
+
+The compatibility case asserts schema version 1, retained history, distinct Used/Discarded streams,
+the existing reminder-definition disable behavior, production URI reference counting and
+non-destructive retention for both a referenced terminal-food image and an unsaved pending image.
+It schedules no WorkManager notification and makes no notification-delivery claim.
+
+### Validation and supported guarantees
+
+Validation ran through Android Studio's Gradle tooling with the requested tasks:
+
+- :app:assembleDebug — passed.
+- :app:testDebugUnitTest — 344 passed, zero failures and zero skipped (338 baseline plus six new
+  real-file integration cases). The generated HTML report independently confirms these totals.
+- :app:assembleDebugAndroidTest — passed compilation and APK packaging. There are 116 instrumentation
+  test methods overall, including 27 in ManagedScanPersistenceAndroidTest (17 baseline plus ten new).
+  The three existing success cases also gained exact identity assertions.
+- :app:lintDebug — passed with zero errors, 31 warnings and three notes. No finding targets the
+  new or expanded integration test files; the 34 nonfatal findings match the prior phase totals.
+- git diff --check — passed; no staged changes, production edits or Room migration were introduced.
+
+All four Gradle tasks also passed after the final native lost-creation-acknowledgement assertions
+were strengthened. Android instrumentation was NOT executed on a device. No emulator was started,
+no user data was deleted and no disk cleanup was performed. Native runtime guarantees remain
+unverified until physical-device execution; compilation alone does not verify Room/decoder behavior.
+
+These assertions do not establish one atomic transaction across Room and filesystem, global
+writer exclusion, safe orphan deletion, complete recovery of original analysis, power-loss
+durability or coordinated backup/restore. Recreated component objects are not an OS process-kill
+test. Legacy/nonparticipating leases remain non-adoptable; absent Room data never establishes
+rollback, and no test enables uncertain mutation replay, automatic release or cleanup.
+
+Member 1's form/navigation and Member 2's acquisition/inference handoff remain independent.
+They must continue supplying explicit details and exact original accepted request/result/event
+identity. Native Room, decoder/provider, process termination, reboot and restore behavior still
+need a physical-device/host-controlled verification phase. No emulator is started by this phase.
 
 ## References
 

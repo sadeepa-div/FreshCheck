@@ -137,6 +137,21 @@ registration and image verification without fabricating missing input. Missing c
 never prove rollback; helpers never authorize retry or cleanup. Guarantees require retained evidence:
 uncoordinated restore, externally removed reservations and arbitrary storage rollback remain gaps.
 See IMAGE_PERSISTENCE.md, Phase 4B.6B, for the complete interruption table and durability limits.
+
+Phase 4B.7 changes tests/documentation only. Existing Before Buying, After Buying creation and
+rescan instrumentation assertions now explicitly compare original request/mode/food association,
+actual event time at Room's millisecond precision and the unchanged published URI. New cases
+combine real private image/lease/identity/attempt storage with accepted ViewModel coordination,
+including rollback, unique requests, release ordering, corrupt evidence, mismatched input and
+production-resolver retention compatibility.
+
+JVM integration uses actual file components with a synthetic decode/repository boundary.
+Instrumentation uses generated PNGs and real isolated Room; APK compilation is reported separately
+from device execution. No camera result, form input, recovery action, schema migration, reminder
+schedule or deletion behavior is added. These tests do not make an uncertain save retryable or
+turn read-only recovery/retention evidence into an execution capability. See IMAGE_PERSISTENCE.md,
+Phase 4B.7, for the exact cases and validation limitations.
+
 Selected produceId is carried to nutrition. Supply a verified NutritionProfile for that ID; otherwise show a pending state.
 The generic nutrition demo is explicitly synthetic. Neither nutrient content nor a serving mass is measured from camera pixels.
 
