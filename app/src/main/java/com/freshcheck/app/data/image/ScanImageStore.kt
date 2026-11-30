@@ -39,7 +39,8 @@ data class ScanImageConfig(
 enum class ScanImageError {
     InvalidRequest, UnsupportedSource, PermissionDenied, UnreadableSource, EmptySource,
     TooLarge, UnsupportedImage, InsufficientStorage, StorageFailure, UnsafePath,
-    NameCollision, InvalidReference, MissingImage, IntegrityMismatch, ReadFailure
+    NameCollision, InvalidReference, MissingImage, IntegrityMismatch, ReadFailure,
+    InvalidLease, LeaseNotFound, CorruptJournal, JournalUnavailable, JournalFull, UnsupportedJournalVersion
 }
 enum class ScanImageWarning { TemporaryCleanupPending }
 sealed interface ScanImageResult<out T> {
@@ -69,10 +70,16 @@ interface ScanImageUriPublisher {
     suspend fun publish(image: ManagedScanImage): ScanImageResult<String>
 }
 
-/** FUTURE contract only. These types do not establish a lease or journal in Phase 4B.1. */
+/** Immutable lease identity. Importing an image alone does not acquire one. */
 data class PendingScanImageLease(val token: String, val requestId: String, val image: ManagedScanImage)
+enum class ScanImageLeaseState { Pending, Released }
+data class ScanImageLeaseRecord(val lease: PendingScanImageLease, val state: ScanImageLeaseState)
 interface PendingScanImageLeases {
     suspend fun acquire(requestId: String, image: ManagedScanImage): ScanImageResult<PendingScanImageLease>
-    /** Releases pending ownership only. It must not blindly delete the image. */
+    /** Metadata only; inspection does not certify that image bytes remain available. */
+    suspend fun inspect(token: String): ScanImageResult<ScanImageLeaseRecord>
+    /** Never filters missing images out of recorded ownership. Unavailable journals fail explicitly. */
+    suspend fun pending(): ScanImageResult<List<PendingScanImageLease>>
+    /** Exact identity required. Releases pending ownership only; never deletes an image. */
     suspend fun release(lease: PendingScanImageLease): ScanImageResult<Unit>
 }
