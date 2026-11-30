@@ -59,7 +59,7 @@ class ManagedScanPersistenceAndroidTest {
         assertTrue(result.toString(), result is ScanImageResult.Success)
         return (result as ScanImageResult.Success).value
     }
-    private suspend fun input(mode: ScanMode = ScanMode.BeforeBuying, foodId: String? = null): ManagedScanSave {
+    private suspend fun input(mode: ScanMode = ScanMode.BeforeBuying, foodId: String? = null, legacy: Boolean = false): ManagedScanSave {
         val source = File(base, "generated-${UUID.randomUUID()}.png")
         val bitmap = Bitmap.createBitmap(8, 6, Bitmap.Config.ARGB_8888)
         try { FileOutputStream(source).use { bitmap.eraseColor(0xff47a875.toInt()); check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) } }
@@ -67,7 +67,9 @@ class ManagedScanPersistenceAndroidTest {
         val images = InternalScanImageStore.create(context)
         val request = ScanRequest(UUID.randomUUID().toString(), mode, foodId)
         val image = success(images.importImage(ImageImportRequest(Uri.fromFile(source).toString(), request.requestId)))
-        val lease = success(ScanImageLeaseManager.create(context, images).acquire(request.requestId, image))
+        val manager = if (legacy) ScanImageLeaseManager(images, ScanImageLeaseJournal({ base }))
+            else ScanImageLeaseManager.create(context, images)
+        val lease = success(manager.acquire(request.requestId, image))
         val uri = success(PersistentScanImagePublication.create(context).publish(image))
         val submission = ScanSubmission(request, AnalysisResult("Synthetic produce", ProduceCategory.Unknown,
             FreshnessCondition.Uncertain, imageUri = uri), Instant.now().minusSeconds(1))
@@ -157,7 +159,7 @@ class ManagedScanPersistenceAndroidTest {
         }
         val publication = PersistentScanImagePublication.create(context)
         val coordinator = ManagedScanPersistenceCoordinator(images, failedRelease, publication, publication,
-            RoomScanCommitInspector(db), ViewModelAcceptedScanWriter(vm))
+            RoomScanCommitInspector(db), ViewModelAcceptedScanWriter(vm), DurableScanAttemptJournal.create(context))
         val result = coordinator.save(input) as ManagedScanSaveResult.ReconciliationRequired
         assertTrue(result.databaseAcknowledged); assertTrue(result.inspection is ScanCommitInspection.ExactMatch)
         assertEquals(ScanImageLeaseState.Pending, success(durable.inspect(input.lease.token)).state)
@@ -200,6 +202,84 @@ class ManagedScanPersistenceAndroidTest {
         val result = ManagedScanPersistenceCoordinator.create(context, vm, db).save(input) as ManagedScanSaveResult.ReconciliationRequired
         assertTrue(result.inspection is ScanCommitInspection.Unavailable)
         assertEquals(ScanImageLeaseState.Pending, success(leases().inspect(input.lease.token)).state)
+    }
+    @Test fun freshFactoryEnrollmentAndIntentSurviveComponentRecreation() = runBlocking {
+        val vm = owner(); val input = input(); accept(vm, input)
+        assertEquals(ScanAttemptEvidence.Ready(input.lease), DurableScanAttemptJournal.create(context).inspect(input.lease.requestId))
+        assertTrue(ManagedScanPersistenceCoordinator.create(context, vm, db).save(input) is ManagedScanSaveResult.Confirmed)
+        val before = snapshotFiles()
+        val report = ManagedScanPersistenceCoordinator.create(context, vm, db).reconcile(input.lease.requestId)
+        assertEquals(input.lease.requestId, report.requestId)
+        assertEquals(ScanAttemptEvidence.Recorded(ScanAttemptCodec.describe(input)), report.attempt)
+        assertEquals(input.submission.result.imageUri, (report.room as ScanRoomEvidence.Found).scan.imageUri)
+        assertEquals(ScanImageLeaseState.Released, success(report.lease!!).state)
+        assertEquals(before, snapshotFiles())
+    }
+    @Test fun preUpgradeLeaseIsNotRetroactivelyEnrolledByAcquireOrSave() = runBlocking {
+        val vm = owner(); val input = input(legacy = true); accept(vm, input)
+        assertEquals(input.lease, success(leases().acquire(input.lease.requestId, input.image)))
+        val before = snapshotFiles()
+        val coordinator = ManagedScanPersistenceCoordinator.create(context, vm, db)
+        assertTrue(coordinator.save(input) is ManagedScanSaveResult.ReconciliationRequired)
+        assertEquals(ScanAttemptEvidence.NotEnrolled, coordinator.reconcile(input.lease.requestId).attempt)
+        assertNull(db.scanRecordDao().findByRequestId(input.lease.requestId))
+        assertEquals(before, snapshotFiles())
+    }
+    @Test fun absentRoomAfterFailedAttemptDoesNotPermitARecreatedMutation() = runBlocking {
+        var writes = 0
+        val uncertain = object : FreshCheckRepository by repo {
+            override suspend fun saveScan(submission: ScanSubmission, scannedAt: Instant): DatabaseResult<String> {
+                writes++
+                return DatabaseResult.Failure(DatabaseError.Storage, "Synthetic unconfirmed boundary")
+            }
+        }
+        val vm = owner(uncertain); val input = input(); accept(vm, input)
+        repeat(3) {
+            assertTrue(ManagedScanPersistenceCoordinator.create(context, vm, db).save(input) is ManagedScanSaveResult.ReconciliationRequired)
+        }
+        assertEquals(1, writes)
+        assertNull(db.scanRecordDao().findByRequestId(input.lease.requestId))
+        assertTrue(DurableScanAttemptJournal.create(context).inspect(input.lease.requestId) is ScanAttemptEvidence.Recorded)
+        assertEquals(ScanImageLeaseState.Pending, success(leases().inspect(input.lease.token)).state)
+    }
+    @Test fun concurrentIndependentCoordinatorsPreserveOneActualRoomScan() = runBlocking {
+        val vm = owner(); val input = input(); accept(vm, input)
+        val results = List(2) { async(Dispatchers.Default) {
+            ManagedScanPersistenceCoordinator.create(context, vm, db).save(input)
+        } }.awaitAll()
+        assertEquals(1, results.count { it is ManagedScanSaveResult.Confirmed })
+        assertEquals(1, db.scanRecordDao().observeAll().first().size)
+        assertEquals(ScanImageLeaseState.Released, success(leases().inspect(input.lease.token)).state)
+    }
+    @Test fun cancellationAtDurableReservationLeavesIncompleteEvidenceAndNoRoomWrite() = runBlocking {
+        val vm = owner(); val input = input(); accept(vm, input)
+        val images = InternalScanImageStore.create(context)
+        val publication = PersistentScanImagePublication.create(context)
+        val files = object : ScanAttemptFiles() {
+            override fun directory(file: File) {
+                super.directory(file)
+                if (file.name == "attempt") throw CancellationException("Synthetic interrupted reservation")
+            }
+        }
+        val coordinator = ManagedScanPersistenceCoordinator(images, leases(), publication, publication,
+            RoomScanCommitInspector(db), ViewModelAcceptedScanWriter(vm), DurableScanAttemptJournal({ base }, files))
+        try { coordinator.save(input); fail("Expected cancellation") } catch (_: CancellationException) { }
+        val recreated = ManagedScanPersistenceCoordinator.create(context, vm, db)
+        assertTrue(recreated.reconcile(input.lease.requestId).attempt is ScanAttemptEvidence.Incomplete)
+        assertTrue(recreated.save(input) is ManagedScanSaveResult.ReconciliationRequired)
+        assertNull(db.scanRecordDao().findByRequestId(input.lease.requestId))
+        assertEquals(ScanImageLeaseState.Pending, success(leases().inspect(input.lease.token)).state)
+    }
+    @Test fun nativeAttemptSymlinkCannotRedirectRecoveryOrPermitASave() = runBlocking {
+        val vm = owner(); val input = input(); accept(vm, input)
+        val directory = File(base, "${DurableScanAttemptJournal.DIRECTORY}/${ScanAttemptCodec.key(input.lease.requestId)}")
+        val target = File(base, "synthetic-symlink-target").apply { check(mkdir()) }
+        java.nio.file.Files.createSymbolicLink(File(directory, "attempt").toPath(), target.toPath())
+        val coordinator = ManagedScanPersistenceCoordinator.create(context, vm, db)
+        assertTrue(coordinator.reconcile(input.lease.requestId).attempt is ScanAttemptEvidence.Corrupt)
+        assertTrue(coordinator.save(input) is ManagedScanSaveResult.ReconciliationRequired)
+        assertTrue(target.listFiles()!!.isEmpty())
+        assertNull(db.scanRecordDao().findByRequestId(input.lease.requestId))
     }
     @Test fun releasedDuplicateCannotCreateASecondScanAndReadOnlyReconciliationPreservesFiles() = runBlocking {
         val vm = owner(); val input = input(); accept(vm, input)

@@ -116,7 +116,27 @@ has no success acknowledgement. A failed release response can conceal a durable 
 inspect(input) only reads registry, image, lease and Room; it never retries or releases anything.
 Full intended payload/food details are required for exact reconciliation and cannot be reconstructed
 from the lease alone. Missing history after restart is not proof of rollback. There is no global
-writer lock, durable operation ledger or atomic filesystem/Room transaction in this phase.
+writer lock, durable operation ledger or atomic filesystem/Room transaction in Phase 4B.6A.
+
+Phase 4B.6B replaces the local attempted-request set with append-only fresh-lease enrollment and
+exclusive durable attempt reservation. Use ScanImageLeaseManager.create for a NEW request.
+Only requests absent from all retained lease history are newly enrolled. Old Pending/Released
+requests are never retroactively adopted; missing enrollment blocks coordinator saves even if
+Room is empty. An existing reservation or intent always blocks replay across coordinator recreation.
+An intent is proposed-input evidence, not proof of acceptance or commit.
+
+The journal preserves exact request/mode/rescan/event/image/lease/URI metadata plus a versioned
+fingerprint of all original result and explicit food fields. It cannot reconstruct real analysis
+or user input. Reservation must be durably confirmed before calling the unchanged accepted-analysis
+ViewModel save path. Interrupted reservations, corrupt records, contradictory staging and unavailable
+stores fail conservatively without repair, retry, deletion or automatic release.
+
+inspect(originalInput) compares the full fingerprint and current exact Room evidence.
+reconcile(requestId) reads surviving intent, raw Room scan/linked food, Pending/Released lease,
+registration and image verification without fabricating missing input. Missing current rows
+never prove rollback; helpers never authorize retry or cleanup. Guarantees require retained evidence:
+uncoordinated restore, externally removed reservations and arbitrary storage rollback remain gaps.
+See IMAGE_PERSISTENCE.md, Phase 4B.6B, for the complete interruption table and durability limits.
 Selected produceId is carried to nutrition. Supply a verified NutritionProfile for that ID; otherwise show a pending state.
 The generic nutrition demo is explicitly synthetic. Neither nutrient content nor a serving mass is measured from camera pixels.
 

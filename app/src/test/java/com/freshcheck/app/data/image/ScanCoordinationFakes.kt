@@ -38,7 +38,7 @@ internal fun coordinationSnapshot(input: ManagedScanSave): ScanCommitSnapshot {
 }
 internal class CoordinationPorts(val input: ManagedScanSave = coordinationInput()) :
     ScanImageStore, PendingScanImageLeases, ScanImageUriPublisher, ScanImageReferenceResolver {
-    val calls = mutableListOf<String>()
+    val calls = java.util.Collections.synchronizedList(mutableListOf<String>())
     var snapshot = ScanCommitSnapshot(null)
     var state = ScanImageLeaseRecord(input.lease, ScanImageLeaseState.Pending)
     var imageResult: ScanImageResult<Unit> = ScanImageResult.Success(Unit)
@@ -57,10 +57,21 @@ internal class CoordinationPorts(val input: ManagedScanSave = coordinationInput(
         })
     }
     var releaseAction: suspend () -> Unit = {}
+    /** Synthetic shared fixture; durable behavior is tested separately with real isolated journal files. */
+    val attempts = object : ScanAttemptStore {
+        var evidence: ScanAttemptEvidence = ScanAttemptEvidence.Ready(input.lease)
+        override suspend fun inspect(requestId: String) = evidence
+        override suspend fun claim(input: ManagedScanSave): ScanAttemptClaim = synchronized(this) {
+            if (evidence !is ScanAttemptEvidence.Ready) return@synchronized ScanAttemptClaim.Blocked(evidence)
+            val intent = ScanAttemptCodec.describe(input)
+            evidence = ScanAttemptEvidence.Recorded(intent)
+            ScanAttemptClaim.Granted(intent)
+        }
+    }
     val source = ScanCommitSource { calls += "room"; readAction(); snapshot }
     fun coordinator(writer: AcceptedScanWriter = AcceptedScanWriter { calls += "write"; writeAction() }) =
         ManagedScanPersistenceCoordinator(this, this, this, this,
-            RoomScanCommitInspector(source, Dispatchers.Unconfined), writer, coordinationClock)
+            RoomScanCommitInspector(source, Dispatchers.Unconfined), writer, attempts, coordinationClock)
     override suspend fun verify(image: ManagedScanImage): ScanImageResult<Unit> { calls += "verify"; return imageResult }
     override suspend fun resolve(reference: String): ScanImageReferenceResolution { calls += "resolve"; resolveAction(); return registration }
     override suspend fun publish(image: ManagedScanImage): ScanImageResult<String> { calls += "publish"; return publication }

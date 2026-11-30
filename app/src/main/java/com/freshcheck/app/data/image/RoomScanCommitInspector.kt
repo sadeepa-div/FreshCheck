@@ -27,6 +27,26 @@ class RoomScanCommitInspector internal constructor(
         }
     })
 
+    override suspend fun evidence(requestId: String): ScanRoomEvidence = withContext(io) {
+        try {
+            require(ScanImageLeaseCodec.requestValid(requestId))
+            val state = source.read(requestId)
+            currentCoroutineContext().ensureActive()
+            state.scan?.let {
+                require(it.requestId == requestId)
+                requireProductionId(it.id)
+                it.foodId?.let(::requireProductionId)
+                it.originalFoodId?.let(::requireProductionId)
+                require(state.food == null || state.food.id == it.foodId)
+                ScanRoomEvidence.Found(it, state.food)
+            } ?: ScanRoomEvidence.NotFound
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
+            ScanRoomEvidence.Unavailable("Current Room evidence could not be read; absence is not established.")
+        }
+    }
+
     override suspend fun inspect(input: ManagedScanSave): ScanCommitInspection = withContext(io) {
         try {
             currentCoroutineContext().ensureActive()

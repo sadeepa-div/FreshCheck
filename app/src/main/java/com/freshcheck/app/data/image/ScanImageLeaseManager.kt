@@ -17,14 +17,16 @@ class ScanImageLeaseManager internal constructor(
     private val journal: ScanImageLeaseJournal,
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val newToken: () -> String = { UUID.randomUUID().toString() },
-    private val storageFull: (IOException) -> Boolean = { false }
+    private val storageFull: (IOException) -> Boolean = { false },
+    private val enrollFreshRequest: (suspend (PendingScanImageLease) -> Unit)? = null
 ) : PendingScanImageLeases {
     companion object {
         private val locks = ConcurrentHashMap<String, Mutex>()
         fun create(context: Context, images: ScanImageStore): ScanImageLeaseManager {
             val app = context.applicationContext
             return ScanImageLeaseManager(images, ScanImageLeaseJournal({ app.filesDir }),
-                storageFull = ::androidStorageFull)
+                storageFull = ::androidStorageFull,
+                enrollFreshRequest = DurableScanAttemptJournal.create(app)::enroll)
         }
     }
 
@@ -55,6 +57,10 @@ class ScanImageLeaseManager internal constructor(
                         }
                         val lease = PendingScanImageLease(token
                             ?: fail(ScanImageError.NameCollision, "Unable to allocate a unique lease token."), requestId, image)
+                        // Never retroactively enroll a legacy/reused request, including released journal history.
+                        if (state.records.none { it.lease.requestId == requestId }) {
+                            enrollFreshRequest?.invoke(lease)
+                        }
                         val cleanup = write(state.records + ScanImageLeaseRecord(lease, ScanImageLeaseState.Pending))
                         success(lease, cleanup || state.temporaryCleanupPending)
                     }

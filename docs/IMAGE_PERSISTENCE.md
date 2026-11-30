@@ -1,4 +1,4 @@
-# Image persistence — Phases 4B.1–4B.6A
+# Image persistence — Phases 4B.1–4B.6B
 
 ## Scope
 
@@ -10,12 +10,13 @@ tracker. Phase 4B.4 adds independently callable, non-destructive retention plann
 inspection. Phase 4B.5 adds durable URI identity registration, private read-only publication and an
 explicit production Room reference-resolver factory. Phase 4B.6A adds an explicitly invoked backend
 coordinator using accepted ViewModel persistence, exact Room read-back and confirmed lease release.
-There is no orphan sweep, finalized-image deletion, unattended recovery release or FileProvider.
+Phase 4B.6B adds durable fresh-request enrollment, exclusive attempt intent reservation and read-only
+restart evidence. There is no orphan sweep, finalized-image deletion, unattended recovery release or FileProvider.
 The Phase 4B.5 manifest declares a non-exported ContentProvider with URI grants disabled.
 Room schema/version, backup rules, scanner, repository save/delete implementation, UI, startup,
 WorkManager, ViewModel acceptance, navigation, CameraX and LiteRT remain unchanged.
-Earlier sections describe historical phase boundaries; Phases 4B.5 and 4B.6A supersede their
-statements that URI publication and exact commit inspection are unimplemented.
+Earlier sections describe historical phase boundaries. Phases 4B.5, 4B.6A and 4B.6B supersede their
+statements about missing URI publication, commit inspection and in-memory-only attempt protection.
 
 ## Contracts and ownership
 
@@ -962,6 +963,184 @@ Android instrumentation runtime execution is NOT RUN. Compilation is not proof o
 filesystem, provider, process-kill or reboot behavior. No emulator was started, no disk cleanup
 was performed, and tests used no real photograph or production database. Room v1 schema and
 backup/restore configuration remain unchanged.
+
+## Phase 4B.6B — Crash/restart evidence and duplicate prevention
+
+### Verified baseline and boundary
+
+Implementation began on clean, committed feature/database-reminders HEAD 22903fc, matching its
+tracked origin branch (zero ahead/behind). No Phase 4B.6A or unrelated uncommitted changes existed.
+
+The Phase 4B.6A attempted-request set was local memory: recreation lost it, and a missing Room
+row could not distinguish no write from cleared/deleted/restored history. It is now removed.
+The existing ViewModel accepted-analysis checks, Room unique requestId index, exact read-back,
+ordinary acknowledged-save release path and reminder behavior remain unchanged.
+
+### Fresh-request enrollment closes the legacy-adoption gap
+
+ScanImageLeaseManager.create installs a durable enrollment hook. It runs only when the retained
+lease snapshot has NO record for that requestId, including Released records. After verifying the
+image and allocating a token, it publishes exact requestId/token/image enrollment BEFORE committing
+the pending lease. Both acknowledgements must succeed before a fresh acquire returns success.
+
+Existing Pending leases are returned idempotently without retroactive enrollment or repair.
+A new token for an already known request is not enrolled. Old Phase 4B.6A leases therefore remain
+inspectable but cannot enter the new coordinator save path merely because a Room row is absent.
+No legacy image, lease, row or registry value is rewritten to manufacture eligibility.
+
+An interrupted enrollment or lease commit can conservatively strand a request. The existing lease
+API never repairs enrollment on a duplicate acquire. A conflicting token, incomplete enrollment
+or recorded attempt prevents new enrollment; preserve evidence and report the gap.
+Internal fault-test constructors can omit the hook, representing legacy/nonparticipating callers.
+Their leases are ineligible for coordinator saves unless genuine enrollment already exists.
+
+### Append-only durable journal and full-input fingerprint
+
+DurableScanAttemptJournal reserves filesDir/scan_save_attempts_v1. Each request is routed to a
+SHA-256 key of its validated ASCII requestId; the directory name is routing, not ownership proof.
+Decoded records must contain the exact original requestId and consistent lease identity.
+
+The layout is:
+- <request-key>/lease.record: exact requestId, lease token and ManagedScanImage metadata.
+- <request-key>/attempt/: atomic, exclusive reservation before any accepted ViewModel mutation.
+- <request-key>/attempt/intent.record: original ScanRequest, exact event seconds/nanoseconds,
+  full lease/image identity, exact imageUri, creation-path flag and full proposed-input fingerprint.
+- .lease-*.part / .intent-*.part: preserved staging metadata; never replayed or swept.
+
+Records include magic, version, record kind and SHA-256 checksum. They are bounded to 64 KiB;
+strings are bounded to 16,384 UTF-16 code units; fingerprint input is bounded to 128 KiB; each
+selected directory traversal is bounded to 64 entries. Total retained request storage is not
+automatically pruned or globally capped; actual storage errors block further mutation.
+
+The fingerprint covers every current ScanRequest, ScanSubmission/AnalysisResult, guidance,
+ManagedScanImage, lease and explicit FoodCreationDetails field, including nullable values, enum
+names, floating-point bits, display labels and sub-millisecond event time. UTF-16 code-unit encoding
+preserves unpaired surrogate distinctions rather than silently replacing invalid UTF-8 input.
+Only the fingerprint and identity descriptor are retained: real analysis, guidance and user food
+details cannot be reconstructed from this evidence. A future input-format change needs an explicit
+codec version decision, not silent reinterpretation.
+
+Publishing writes a fresh bounded part, syncs/closes it, and hard-links a complete record without
+replacement. All parts remain, including successful aliases. If a committed record exists, surviving
+parts must alias it; contradictory/unpublished staging blocks use. Unknown files, unsafe paths,
+symlinks, malformed/truncated/oversized records, unsupported versions, contradictory identity or
+invalid checksums fail closed. Missing enrolled/attempt records are Incomplete, not empty success.
+No record, reservation, staging file or existing evidence is overwritten, deleted or repaired.
+
+### Exclusive attempt before mutation
+
+After existing validation, exact image/URI/lease checks, fresh Room inspection and idempotent
+URI publication, the coordinator requires matching Ready enrollment. It then atomically creates
+the request's attempt directory. Only the creator that durably publishes and re-reads its matching
+intent receives a Granted claim and may call the EXISTING ViewModel save method once.
+
+Every other coordinator instance sees Recorded/Incomplete/conflicting/unavailable evidence and
+returns ReconciliationRequired without replay. Equal intent is not permission to retry. A failed,
+unacknowledged or canceled write permanently retains the reservation, even if Room is currently
+empty. A crash between reservation and actual mutation can therefore block a request that never
+wrote anything; this is intentional conservative duplicate prevention, not a recovery failure to hide.
+
+Atomic directory creation coordinates participating claimers sharing the same retained filesystem
+namespace across objects/processes. It is NOT global writer exclusion. The existing lease journal
+still supports one process; other repository callers, imports, history edits and direct lease
+operations do not all join this protocol. Nonparticipating/legacy writes are not retroactively
+protected by the new journal.
+
+The descriptor is proposed-input evidence, NOT proof of ViewModel acceptance, mutation execution,
+Room commit, rollback, abandonment or safe lease release. It is never used to call acceptAnalysis.
+Normal success still requires the unchanged accepted-analysis ViewModel acknowledgement, exact
+Room evidence, verified ownership and a durably re-read release. No mutation or uncertain release
+is retried or completed automatically after restart.
+
+### Read-only restart inspection
+
+inspect(fullOriginalInput) now includes requestId and durable attempt evidence, detects a conflicting
+full fingerprint, and keeps existing exact Room comparison. Recorded intent plus NotFound is
+explicitly uncertain, never rollback.
+
+reconcile(requestId) requires no fabricated AnalysisResult or FoodCreationDetails. It reports:
+- NotEnrolled, Ready, Recorded, Incomplete, Corrupt or Unavailable attempt evidence;
+- the current raw Room scan and linked food from one read-only transaction, or explicit absence/failure;
+- available exact lease identity and Pending/Released state;
+- current managed byte verification;
+- authoritative URI resolution when a complete intent supplies the actual registered URI;
+- explicit missing original input, missing linked food, known identity/mode/time/URI/association
+  contradictions, unavailable stores and released-without-attempt inconsistencies.
+
+No URI is guessed from a lease or filename. Partial evidence leaves unavailable fields null with
+reasons. Raw Room rows alone are observations, not exact full-input commit confirmation.
+Registry, image, lease, journal and Room observations are independent, not one atomic snapshot.
+These helpers do not initialize journals, publish, accept, retry, release, repair or delete.
+
+### Interruption windows
+
+| Interruption | Retained evidence and safe behavior |
+| --- | --- |
+| Image import before lease acquisition | Image/staging may exist without request enrollment; no abandoned-image inference or cleanup. |
+| Enrollment before pending lease commit | Ready or incomplete enrollment may exist without a durable lease; lease inspection blocks save, and a contradictory token cannot adopt it. |
+| Lease before URI publication | Ready enrollment plus Pending ownership can be inspected; no final URI or analysis is invented. |
+| URI publication before accepted analysis | Publication is independent; the ViewModel still rejects unaccepted input. No acceptance is reconstructed. |
+| Accepted analysis before attempt reservation | Acceptance remains volatile; original result/details must be supplied through the existing owner flow, never regenerated from a lease. |
+| Reservation/intent before Room mutation | Incomplete or Recorded intent blocks every subsequent save, even if no Room write occurred. |
+| Room commit before acknowledgement | Intent persists; exact Room evidence may exist with Pending ownership. No replay or automatic release. |
+| Room commit before lease release | Same retained intent/Room evidence; normal live release requires the original acknowledged path. Restart helper is read-only. |
+| Lease release before acknowledgement | Intent persists; lease may already be Released. Report actual durable state; do not reacquire or repeat release. |
+| Process termination/recreation | Recreated objects reload evidence; request-only inspection never reconstructs full analysis, and a recorded/reserved attempt cannot be replayed while evidence survives. |
+
+### Durability and unresolved limits
+
+The guarantee covers ordinary process death/recreation with retained, readable evidence and supported
+filesystem primitives. File sync and exclusive publication are not a claim of survival through
+every power loss, filesystem failure, malicious same-UID mutation or externally rolled-back data.
+No filesystem operation and Room transaction form one atomic commit.
+
+Missing enrollment blocks legacy adoption. An incomplete surviving reservation blocks retry.
+However, externally removing an entire attempt directory or restoring an older consistent-looking
+Ready state cannot be distinguished from never having claimed it. Coordinated backup/restore and
+external rollback detection remain unresolved. Existing backup rules are unchanged; attempt files,
+identity/image data, lease snapshots and Room data may restore different generations or exceed quotas.
+Do not claim safety across arbitrary loss/rollback of all relevant evidence.
+
+Full accepted analysis and user food details are not durably recoverable from the fingerprint.
+Edited/detached/deleted history can make exact reconciliation impossible. There is no automatic
+migration/adoption, attempt reset, recovery executor, ownership expiry or cleanup. Retention
+deletionAuthorized remains false. Persistent evidence grows and can exhaust storage; failure
+must remain explicit rather than causing pruning.
+
+Member 2 must use the production lease factory for a NEW request, publish the final URI, and retain/
+supply the original request, result and event time through accepted-analysis validation. Member 1
+must provide explicit new-food details for creation. No UI, camera/gallery, AI, demo wiring,
+reminder scheduling, Room v1 schema or backup configuration changes are introduced.
+
+### Phase 4B.6B validation
+
+Final verification on November 30, 2026 used Android Studio's Gradle tool with:
+:app:assembleDebug :app:testDebugUnitTest :app:assembleDebugAndroidTest :app:lintDebug
+
+- :app:assembleDebug — passed.
+- :app:testDebugUnitTest — 338 passed, zero skipped, zero failed. The 290-test baseline remains;
+  48 new tests cover 29 real-file journal/codec cases, 15 recreated-coordinator/recovery cases,
+  and four production enrollment-hook cases using isolated lease/attempt journals.
+- :app:assembleDebugAndroidTest — passed compilation and packaging. Six new cases extend the
+  coordination suite to 17 tests; 106 instrumentation test methods compile across the project.
+  New cases cover factory enrollment/recreation, non-adoption of legacy leases, absent Room after
+  an uncertain attempt, concurrent coordinators, cancellation after reservation and native symlinks.
+- :app:lintDebug — zero errors, 31 warnings and three notes (34 pre-existing nonfatal findings).
+  No finding references the changed/new journal, coordinator, lease manager, inspector or tests.
+  The initial run exposed a real indentation error in the enrollment hook; it was fixed directly.
+  No suppression, lint baseline, dependency, schema or configuration change was used.
+- git diff --check — passed. New untracked source/test files were separately inspected for
+  trailing whitespace and conflict markers.
+
+All final requested Gradle tasks completed successfully. Tests use synthetic results/metadata,
+generated PNGs and isolated test-owned directories/Room databases only. Failure tests inject
+quota/IO/cancellation errors rather than exhausting storage or modifying production data.
+
+Android instrumentation execution is NOT RUN. Compilation is not native Android runtime,
+process-kill, reboot, power-loss or backup/restore verification. JVM tests recreate independent
+journal/coordinator instances and exercise real private filesystem reservations; they do not
+claim an actual Android OS process was killed. No emulator was started or disk cleanup performed.
+Existing Room version 1 schema, registry/lease formats and backup rules remain unchanged.
 
 ## References
 

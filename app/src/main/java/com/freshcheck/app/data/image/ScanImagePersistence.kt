@@ -43,7 +43,9 @@ data class ManagedScanReconciliation(
     val commit: ScanCommitInspection,
     val lease: ScanImageResult<ScanImageLeaseRecord>?,
     val image: ScanImageResult<Unit>?,
-    val registration: ScanImageReferenceResolution?
+    val registration: ScanImageReferenceResolution?,
+    val requestId: String = "",
+    val attempt: ScanAttemptEvidence = ScanAttemptEvidence.NotEnrolled
 )
 
 /** Cancellation after entering the mutation boundary has no success acknowledgement. Inspect, do not replay. */
@@ -70,8 +72,30 @@ internal fun managedScanProblem(input: ManagedScanSave, clock: Clock): String? =
 } catch (failure: IllegalArgumentException) { failure.message ?: "Invalid managed scan input." }
 catch (_: ArithmeticException) { "The event timestamp exceeds the supported database range." }
 
+sealed interface ScanRoomEvidence {
+    data object NotFound : ScanRoomEvidence
+    data class Found(
+        val scan: com.freshcheck.app.data.local.entity.ScanRecordEntity,
+        val linkedFood: com.freshcheck.app.data.local.entity.FoodItemEntity?
+    ) : ScanRoomEvidence
+    data class Unavailable(val message: String) : ScanRoomEvidence
+}
+
+/** No original result or food details are reconstructed from a hash or lease. */
+data class ScanRestartReconciliation(
+    val requestId: String,
+    val attempt: ScanAttemptEvidence,
+    val room: ScanRoomEvidence,
+    val lease: ScanImageResult<ScanImageLeaseRecord>?,
+    val image: ScanImageResult<Unit>?,
+    val registration: ScanImageReferenceResolution?,
+    val problems: List<String>
+)
+
 internal fun interface ScanCommitInspector {
     suspend fun inspect(input: ManagedScanSave): ScanCommitInspection
+    suspend fun evidence(requestId: String): ScanRoomEvidence =
+        ScanRoomEvidence.Unavailable("Raw Room evidence is unavailable through this adapter.")
 }
 
 internal sealed interface ScanWriteAcknowledgement {

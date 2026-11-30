@@ -35,7 +35,7 @@ class ManagedScanAcceptedAnalysisTest {
             ack
         }
         return ManagedScanPersistenceCoordinator(p, p, p, p, RoomScanCommitInspector(p.source, dispatcher),
-            writer, coordinationClock, dispatcher)
+            writer, p.attempts, coordinationClock, dispatcher)
     }
     @Test fun unacceptedAnalysisCannotReachTheRepositoryOrReleaseALease() = runTest(dispatcher) {
         val repo = FakeFreshCheckRepository(); val vm = owner(repo); runCurrent()
