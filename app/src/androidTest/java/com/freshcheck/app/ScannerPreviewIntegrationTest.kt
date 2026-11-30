@@ -49,7 +49,7 @@ class ScannerPreviewIntegrationTest {
         compose.onNodeWithTag("synthetic-camera-preview").assertExists()
         compose.onNodeWithTag("scanner-preview-frame").assertExists()
         compose.onNodeWithText("Position one item inside the frame").assertExists()
-        compose.onNodeWithContentDescription("Capture produce image · capture not available yet").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Capture produce image").assertIsNotEnabled()
         compose.onNodeWithText("Flash off").assertIsNotEnabled()
         compose.onNodeWithText("Gallery").performScrollTo().assertIsEnabled().performClick()
         compose.onNodeWithText("Gallery selection is not connected yet. No image was selected.").assertExists()
@@ -63,7 +63,7 @@ class ScannerPreviewIntegrationTest {
         compose.onNodeWithContentDescription("Loading camera preview").assertExists()
         compose.runOnIdle { camera.reported = CameraPreviewState.Bound }
         compose.onNodeWithText("Waiting for camera image…").assertExists()
-        compose.onNodeWithContentDescription("Capture produce image · capture not available yet").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Capture produce image").assertIsNotEnabled()
         compose.runOnIdle { camera.reported = CameraPreviewState.Streaming }
         compose.onNodeWithContentDescription("Loading camera preview").assertDoesNotExist()
     }
@@ -76,7 +76,7 @@ class ScannerPreviewIntegrationTest {
         compose.onNodeWithText("Retry camera").performScrollTo().performClick()
         compose.runOnIdle { assertEquals(1, camera.lastRequest!!.retryKey) }
         compose.onNodeWithText("Gallery").performScrollTo().assertIsEnabled()
-        compose.onNodeWithContentDescription("Capture produce image · capture not available yet").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Capture produce image").assertIsNotEnabled()
     }
 
     @Test fun nonRecoverableFailureHasGuidanceWithoutRetry() {
@@ -197,6 +197,9 @@ internal class FakeScannerCameraUi : ScannerCameraUi {
     @Composable override fun permission() = CameraPermissionHandler(status, false, false, null, {}, {}, {})
 
     @Composable override fun Preview(active: Boolean, permissionGranted: Boolean, retryKey: Int,
+        request: ScanRequest,
+        onCaptureStateChanged: (CameraCaptureState) -> Unit,
+        onCaptureControlChanged: (CameraCaptureControl?) -> Unit,
         onStateChanged: (CameraPreviewState) -> Unit) {
         val latestCallback by rememberUpdatedState(onStateChanged)
         val next = if (active && permissionGranted) reported else CameraPreviewState.Inactive

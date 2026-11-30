@@ -16,6 +16,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.freshcheck.app.ui.components.*
@@ -43,7 +45,7 @@ fun ScanScreen(
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
             ScanMode.entries.forEachIndexed { index, item ->
                 SegmentedButton(selected = mode == item, onClick = { onMode(item) },
-                    enabled = !state.isAnalyzing,
+                    enabled = !state.isAnalyzing && !state.capture.isCapturing,
                     shape = SegmentedButtonDefaults.itemShape(index, ScanMode.entries.size)) { Text(item.label) }
             }
         }
@@ -62,7 +64,14 @@ fun ScanScreen(
                         .semantics { contentDescription = "Loading camera preview" }, color = Color(0xFF99E2B0))
                     ScanningOverlay(Modifier.fillMaxSize(), animate = !state.isAnalyzing)
                 }
-                Text(previewUi.hint, Modifier.padding(horizontal = 12.dp), textAlign = TextAlign.Center,
+                // The detailed feedback below the shutter can be outside a small viewport.
+                Text(when {
+                    state.capture.isCapturing -> "Capturing photo…"
+                    state.capture.hasImage -> "Photo captured · Not analyzed"
+                    state.capture.failure != null -> "Photo capture failed · See details below"
+                    else -> previewUi.hint
+                }, Modifier.padding(horizontal = 12.dp).testTag("scanner-camera-feedback")
+                    .semantics { liveRegion = LiveRegionMode.Polite }, textAlign = TextAlign.Center,
                     color = Color(0xFFD9EEDC), style = MaterialTheme.typography.bodyMedium)
             }
         }
@@ -76,12 +85,28 @@ fun ScanScreen(
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically) {
             OutlinedButton(actions.onSelectImage, enabled = !state.isAnalyzing) { Text("Gallery") }
-            // Preview streaming is not image capture. Enable only when Step 13 implements ImageCapture.
-            FilledIconButton(actions.onCapture, enabled = false,
-                modifier = Modifier.size(72.dp).semantics { contentDescription = "Capture produce image · capture not available yet" }, shape = CircleShape) { Text("●", style = MaterialTheme.typography.headlineLarge) }
+            FilledIconButton(actions.onCapture,
+                enabled = state.cameraReady && state.capture.ready && !state.capture.isCapturing && !state.isAnalyzing,
+                modifier = Modifier.size(72.dp).testTag("scanner-capture").semantics {
+                    contentDescription = if (state.capture.isCapturing) "Capturing photo" else "Capture produce image"
+                }, shape = CircleShape) {
+                if (state.capture.isCapturing) CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 3.dp)
+                else Text("●", style = MaterialTheme.typography.headlineLarge)
+            }
             OutlinedButton({}, enabled = false) { Text("Flash off") }
         }
-        Text("Photo capture and gallery selection are not available yet. Flash is disabled until photo capture is implemented.",
+        if (state.capture.isCapturing) {
+            Text("Capturing photo… Keep the camera steady.")
+            TextButton(actions.onCancelCapture) { Text("Cancel capture") }
+        }
+        if (state.capture.hasImage) {
+            Text("Photo captured. Image preparation and analysis are not connected yet.")
+            TextButton(actions.onDiscardCapture) { Text("Discard photo") }
+        }
+        state.capture.failure?.let { Text(it.message, color = MaterialTheme.colorScheme.error) }
+        if (state.capture.cleanupPending) Text("A temporary photo could not be removed. Close the scanner and check available storage.",
+            color = MaterialTheme.colorScheme.error)
+        Text("Gallery selection is not connected yet. Flash is unavailable.",
             style = MaterialTheme.typography.bodySmall)
         state.selectedImageLabel?.let { Text("Selected image: $it") }
         state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }

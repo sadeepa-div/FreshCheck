@@ -94,3 +94,105 @@ Do not assign a UI demo request ID to real results. Root navigation generates a 
 The prepared coordinator does not invoke camera or inference services; the callback is the adapter boundary.
 AppUiData.isLoading/error are displayed in the main scaffold. Adapters should also use ScannerUiState for scanner-specific loading/error presentation.
 A confirmed operation updates snapshots from Member 3; the UI does not fabricate a replacement scan or claim a notification was scheduled.
+
+## Member 2 Task 13.2 — temporary CameraX capture
+
+The scanner now binds Preview and ImageCapture together in its existing lifecycle session.
+Capture availability requires an eligible resumed scanner, Android camera permission, CameraState
+OPEN and visible preview streaming. It is separate from preview status and capture-in-progress.
+The controller accepts only one current operation, including asynchronous file allocation.
+Capture success remains on the scanner and never runs demo analysis, inference or persistence.
+Gallery remains a separate pending action; Flash remains disabled and CameraX flash is explicitly off.
+
+Each accepted shutter operation snapshots the original ScanRequest, a distinct operation token and
+capturedAt: Instant from an injectable clock. This instant records shutter-request acceptance,
+not exact sensor exposure time or the original EXIF date. It is never regenerated at save time.
+This branch does not yet change ScanSubmission or emit production analysis. The future Member 3
+adapter must reconcile its additive scannedAt field, preserve agreed event semantics and the full
+request identity, and obtain the exact accepted submission before attempting confirmed persistence.
+
+Unique JPEG files are allocated in cacheDir/camera_capture_v1 on a serial process-owned IO worker.
+CameraX writes a standard SDR JPEG asynchronously; saved-file EXIF orientation is preserved.
+An orientation listener updates target rotation, with display rotation as the fallback. This stage
+does not decode, normalize, resize or apply EXIF transforms. Future preparation and display must
+apply the same orientation policy exactly once. The decorative frame is not a model crop contract.
+
+The session owns successful CapturedImage files until discard, replacement, request change,
+deactivation, permission loss or disposal. CameraCaptureControl.takeCapturedImage transfers the
+current image exactly once; after transfer, the recipient owns its asynchronous discard operation.
+The recipient may borrow file read-only while it owns the image and must stop reads before discard.
+It must import immutable bytes,
+acquire Member 3's pending lease and publish the final managed URI before analysis acceptance.
+The temporary cache path is never a durable history URI and is not submitted to the database.
+
+Cancellation invalidates delivery immediately but does not promise CameraX has stopped writing.
+Before the writer starts, a late allocation is deleted without invoking the camera. Once writing
+has started, the terminal CameraX callback deletes stale, cancelled or failed output. Old callbacks
+cannot clear a newer operation, deliver a photo for another request or delete a transferred image.
+Filesystem cleanup operates only on exact outputs allocated by that store; it never sweeps cache,
+deletes gallery sources or touches Member 3's reserved storage. Cleanup failures are logged and
+shown as pending cleanup while the scanner is alive; failed discard futures remain observable.
+
+Temporary images are not restored across activity/process recreation. Normal disposal cleans
+retained images; abrupt process death or a missing terminal writer callback can leave cache files.
+No startup sweep or durable recovery claim is added. A future recovery policy must distinguish
+live writers and transferred ownership before deleting old temporary files.
+
+### Capture verification
+
+JVM tests exercise the real capture controller/session with synthetic camera and file ports;
+filesystem tests use isolated temporary directories and preserve unrelated files. ScannerCaptureTest
+uses the real controller with deterministic synthetic camera/file callbacks; it never opens Webcam0.
+Run the requested Gradle checks, then install matching debug/test APKs on the chosen emulator and
+run CameraPermissionTest, ScannerPreviewIntegrationTest, ScannerFlowTest and ScannerCaptureTest.
+The unrelated InventoryFlowTest selector issue is unchanged.
+
+Manual emulator/device checks: grant permission explicitly; wait for preview/readiness; press the
+shutter repeatedly and confirm one busy operation; observe Photo captured without an analysis
+screen; discard or replace it; cancel during capture; close/back/background or switch requests
+while writing and confirm no late result. Rotate portrait/landscape/reverse portrait and inspect
+the JPEG's EXIF-aware orientation. Confirm files disappear after normal discard/exit and late
+completion, Gallery is reachable without camera permission, and Flash is always disabled.
+Real CameraX JPEG writing, camera lifecycle, EXIF behavior and hardware-specific latency still
+require emulator/manual and physical-device evidence; deterministic tests alone do not prove them.
+
+### Task 13.3 — Android path aliases and actual capture verification
+
+On the API 34 emulator, Java canonicalized the app cache from /data/user/0/com.freshcheck.app
+to /data/data/com.freshcheck.app. The old canonical-equals-absolute guard incorrectly rejected
+that legitimate parent alias before creating a directory or invoking ImageCapture.takePicture.
+TemporaryJpegFiles now normalizes its trusted parent and allocates canonical owned paths. A
+symlink at the capture directory itself remains rejected, including a recheck before allocation;
+exact-file ownership and canonical/symlink checks on deletion remain in force.
+
+Capture allocation failures and CameraX request/success callbacks now have diagnostic logs.
+Short progress, success and failure feedback is also shown inside the existing preview frame,
+with a polite accessibility live region. Full details remain below the shutter. This prevents
+feedback from being hidden below the visible portion of a small scanner viewport.
+
+Native filesystem regression tests failed against the old guard and pass after the correction.
+They cover the actual Android cache alias, an isolated trusted-parent alias, owned deletion and
+capture-directory symlink rejection. JVM coverage also checks normalized parent spelling, and a
+Compose regression verifies feedback is displayed at the shutter's scroll position.
+
+An actual Webcam0 capture on Pixel 6 API 34 reached takePictureInternal and the success callback.
+The scanner retained its success state and produced a 159,130-byte JPEG whose complete raster
+decoded at 1280 by 960. The installed corrected APK checksum matched the local build. This is
+emulator capture evidence only; physical-phone behavior and full rotation/lifecycle testing are
+still separate verification requirements. No AI analysis or persistence is implied by the photo.
+Selecting Discard photo removed that JPEG (the capture directory returned to total 0), cleared
+the success text and left the same app process and live scanner active.
+
+### Step 13 checkpoint validation and pending verification
+
+Verified before the Task 13.4 checkpoint: debug APK assembly passed; all 156 JVM tests passed
+with zero failures, errors or skips; the Android test APK assembled with 52 compiled tests;
+and nine relevant emulator tests passed with zero failures or skips. Lint reported 27 warnings,
+three hints and zero errors. Actual 1280 by 960 JPEG capture, visible confirmation and discard
+cleanup were verified on Pixel 6 API 34 with Webcam0.
+
+Physical-phone testing, full rotation/lifecycle verification and execution of the complete
+52-test Android instrumented suite remain pending. Compilation is not execution, and the nine
+focused emulator passes do not establish a pass for the entire device suite. The unrelated
+InventoryFlowTest Avocado-selector failure remains unchanged. Gallery selection, AI inference
+integration and database persistence are outside this checkpoint.

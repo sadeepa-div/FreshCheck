@@ -1,6 +1,6 @@
 package com.freshcheck.app.ui.scan
 
-/** Preview status only. Even [Streaming] does not imply that image capture is implemented. */
+/** Preview status only. Capture readiness is reported separately by CameraCaptureState. */
 sealed interface CameraPreviewState {
     data object Inactive : CameraPreviewState
     data object Initializing : CameraPreviewState
@@ -24,8 +24,10 @@ internal interface CameraPreviewBinding {
     fun hasBackCamera(): Boolean
     fun bind()
     /** Register only after successful binding. Callbacks may arrive synchronously. */
-    fun observe(onStreaming: (Boolean) -> Unit, onFailure: (CameraPreviewState.Failed) -> Unit)
-    /** Remove observers, detach the surface and unbind only this binding's preview. Idempotent. */
+    fun observe(onStreaming: (Boolean) -> Unit, onFailure: (CameraPreviewState.Failed) -> Unit,
+        onCaptureReady: (Boolean) -> Unit)
+    fun capture(file: java.io.File, completion: (CameraCaptureFailure?) -> Unit)
+    /** Remove observers, detach the surface and unbind only this binding's two use cases. Idempotent. */
     fun close()
 }
 
@@ -36,6 +38,7 @@ internal interface CameraPreviewBinding {
 internal class CameraPreviewSession(
     private val backend: CameraPreviewBackend,
     private val checkMainThread: () -> Unit,
+    private val captures: CameraCaptureController? = null,
     private val onState: (CameraPreviewState) -> Unit
 ) {
     var state: CameraPreviewState = CameraPreviewState.Inactive
@@ -48,12 +51,17 @@ internal class CameraPreviewSession(
     private var pending = false
     private var lastRetryKey: Int? = null
     private var owned: CameraPreviewBinding? = null
+    private var request: ScanRequest? = null
+    private var captureReady = false
 
-    fun update(active: Boolean, permissionGranted: Boolean, resumed: Boolean, retryKey: Int) {
+    fun update(active: Boolean, permissionGranted: Boolean, resumed: Boolean, retryKey: Int,
+        request: ScanRequest? = null) {
         checkMainThread()
         if (disposed || cleanupFailed) return
         val wasEligible = eligible
         eligible = active && permissionGranted && resumed
+        this.request = request
+        updateCaptureReadiness()
         val retryRequested = lastRetryKey?.let { it != retryKey } ?: false
         lastRetryKey = retryKey
         if (!eligible) {
@@ -71,6 +79,36 @@ internal class CameraPreviewSession(
         disposed = true
         eligible = false
         if (release()) publish(CameraPreviewState.Inactive)
+        captures?.close()
+    }
+
+    fun capture(): Boolean {
+        checkMainThread()
+        if (!backend.hasPermission()) {
+            if (release()) publish(CameraPreviewState.Inactive)
+            return false
+        }
+        updateCaptureReadiness()
+        val binding = owned ?: return false
+        val token = generation
+        return captures?.capture(isValid = {
+            isCurrent(token) && owned === binding && backend.hasPermission()
+        }) { file, done ->
+            binding.capture(file, done)
+        } ?: false
+    }
+
+    fun cancelCapture() { checkMainThread(); captures?.cancel() }
+    fun discardCapture() { checkMainThread(); captures?.discard() }
+    fun takeCapturedImage(): CapturedImage? {
+        checkMainThread()
+        if (!eligible || disposed || !backend.hasPermission()) { captures?.cancel(); return null }
+        return captures?.takeCapturedImage()
+    }
+
+    private fun updateCaptureReadiness() {
+        captures?.update(request, eligible && !disposed && !cleanupFailed,
+            captureReady && owned != null && state == CameraPreviewState.Streaming)
     }
 
     private fun start() {
@@ -132,6 +170,13 @@ internal class CameraPreviewSession(
                 onFailure = { failure ->
                     checkMainThread()
                     if (isCurrent(token) && owned === candidate) fail(failure)
+                },
+                onCaptureReady = { ready ->
+                    checkMainThread()
+                    if (isCurrent(token) && owned === candidate) {
+                        captureReady = ready
+                        updateCaptureReadiness()
+                    }
                 }
             )
         } catch (_: SecurityException) {
@@ -151,6 +196,8 @@ internal class CameraPreviewSession(
     private fun release(): Boolean {
         generation++
         pending = false
+        captureReady = false
+        captures?.update(request, active = false, ready = false)
         val binding = owned
         owned = null // Invalidate callbacks before removing observers or unbinding.
         if (cleanupFailed) return false
@@ -169,5 +216,6 @@ internal class CameraPreviewSession(
             state = next
             onState(next)
         }
+        updateCaptureReadiness()
     }
 }

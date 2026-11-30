@@ -43,15 +43,21 @@ class CameraPreviewSessionTest {
         var error: (CameraPreviewState.Failed) -> Unit = {}
         override fun hasBackCamera(): Boolean { onAvailability(); return available }
         override fun bind() { binds++; bindFailure?.let { throw it } }
-        override fun observe(onStreaming: (Boolean) -> Unit, onFailure: (CameraPreviewState.Failed) -> Unit) {
+        var readiness: (Boolean) -> Unit = {}
+        override fun observe(onStreaming: (Boolean) -> Unit, onFailure: (CameraPreviewState.Failed) -> Unit,
+            onCaptureReady: (Boolean) -> Unit) {
             observations++
             stream = onStreaming
             error = onFailure
+            readiness = onCaptureReady
             observeFailure?.let { throw it }
             if (synchronousStreaming) onStreaming(true)
             synchronousError?.let(onFailure)
         }
         override fun close() { closes++; cleanupFailure?.let { throw it } }
+        override fun capture(file: java.io.File, completion: (com.freshcheck.app.ui.scan.CameraCaptureFailure?) -> Unit) {
+            error("Capture is not used by preview-only tests")
+        }
     }
 
     private class Fixture {
@@ -400,7 +406,7 @@ class CameraPreviewSessionTest {
         f.update()
         f.session.close()
         // Same backend models process-wide provider initialization shared across activity owners.
-        val replacement = CameraPreviewSession(f.backend, {}, {})
+        val replacement = CameraPreviewSession(f.backend, {}, onState = {})
         assertEquals(CameraPreviewState.Inactive, replacement.state)
         replacement.update(active = true, permissionGranted = true, resumed = true, retryKey = 0)
         val fresh = f.backend.ready(index = 1)
