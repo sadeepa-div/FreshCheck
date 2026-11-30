@@ -1,6 +1,10 @@
 # FreshCheck AI model contract
 
-Status: implementation preparation; runtime inference and training parity are not yet verified.
+Status (Step 15, December 1, 2026): real numerical inference is integrated and emulator-verified.
+Training class mapping, preprocessing parity and predictive accuracy remain unverified. The UI
+abstains from validated freshness labels and displays raw model outputs. See the Step 15 update
+in [INTEGRATION_CONTRACTS.md](INTEGRATION_CONTRACTS.md); the original structural inspection below
+does not itself establish runtime or training evidence.
 
 Owner: Member 2, `feature/ai-camera`. Inspected on November 24, 2026 at application commit `21a568f6f1fd28b6030bea803b7a12bdefa31477`.
 

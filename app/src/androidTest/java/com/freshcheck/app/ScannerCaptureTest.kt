@@ -101,7 +101,7 @@ class ScannerCaptureTest {
             assertTrue(camera.active)
             camera.allocated(); camera.callbacks.single()(null)
         }
-        compose.onNodeWithText("Photo captured and prepared. AI analysis is not connected yet.").assertExists()
+        compose.onNodeWithText("Photo captured and prepared. Ready for analysis.").assertExists()
         compose.onNodeWithText("DEMONSTRATION · SAMPLE DATA").assertDoesNotExist()
         compose.onNodeWithText("Flash off").assertIsNotEnabled()
         compose.runOnIdle { assertTrue(camera.deleted.isEmpty()) }

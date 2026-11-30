@@ -23,6 +23,7 @@ data class ResultActions(
 fun AnalysisResultScreen(
     result: AnalysisResult, mode: ScanMode, actions: ResultActions,
     rescanFoodId: String? = null,
+    modelOutput: String? = null,
     image: @Composable (String?) -> Unit = {
         ProduceImage(it, "Produce scan image", Modifier.fillMaxWidth().height(190.dp))
         Text(if (it == null) "Produce illustration · no photo supplied" else "Selected scan image · local URI",
@@ -46,6 +47,7 @@ fun AnalysisResultScreen(
         rescanFoodId?.let { Text("Rescan for food item · $it", style = MaterialTheme.typography.labelLarge) }
         result.analyzedAtLabel?.let { Text("Analysed: $it", style = MaterialTheme.typography.bodySmall) }
         FreshnessStatusCard(result.condition)
+        modelOutput?.let { Panel { Text(it, style = MaterialTheme.typography.bodyMedium) } }
         Panel {
             Text("What this assessment means", style = MaterialTheme.typography.titleMedium)
             Text(VisualAssessmentNotice, style = MaterialTheme.typography.bodyMedium)

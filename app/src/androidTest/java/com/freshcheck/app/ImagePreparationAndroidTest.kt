@@ -211,6 +211,38 @@ class ImagePreparationAndroidTest {
         assertTrue(permissions.none { it in setOf("android.permission.READ_EXTERNAL_STORAGE", "android.permission.WRITE_EXTERNAL_STORAGE",
             "android.permission.READ_MEDIA_IMAGES", "android.permission.READ_MEDIA_VIDEO", "android.permission.READ_MEDIA_VISUAL_USER_SELECTED") })
     }
+    @Test fun cameraAndGalleryPreparedImagesExecuteTheRealProductionAnalysisPipeline() {
+        val fixture = encoded(96, 64, 6, jpeg = true)
+        val bytes = fixture.readBytes()
+        val captured = camera(fixture)
+        val uri = store(bytes, "image/jpeg")
+        val service = AndroidScannerAnalysis(context)
+        val images = listOf(
+            prepare(backend(), ImagePreparationInput.Camera(captured)).getOrThrow(),
+            prepare(backend(), ImagePreparationInput.Gallery(acquisition(), uri.toString())).getOrThrow())
+        try {
+            val results = images.map { image ->
+                lateinit var future: java.util.concurrent.CompletableFuture<com.freshcheck.app.ai.PredictionResult>
+                InstrumentationRegistry.getInstrumentation().runOnMainSync { future = service.analyze(image) }
+                val prediction = future.get(90, TimeUnit.SECONDS) as com.freshcheck.app.ai.PredictionResult.Success
+                val submission = realSubmission(image.info, prediction)
+                assertFalse(submission.result.isDemo)
+                assertEquals(image.info.acquisition.request, submission.request)
+                assertEquals(image.info.acquisition.acquiredAt, submission.scannedAt)
+                assertArrayEquals(bytes, image.originalFile.readBytes())
+                prediction.scores
+            }
+            assertEquals(results[0], results[1])
+        } finally { service.close(); images.forEach(::discard) }
+    }
+    @Test fun productionAnalysisRejectsMissingPixelsWithoutAFallbackPrediction() {
+        val service = AndroidScannerAnalysis(context)
+        try {
+            val image = SyntheticPreparedImage(ImagePreparationInput.Gallery(acquisition(), "content://synthetic/no-pixels"))
+            val result = service.analyze(image).get(30, TimeUnit.SECONDS) as com.freshcheck.app.ai.PredictionResult.Failure
+            assertEquals(com.freshcheck.app.ai.PredictionResult.FailureReason.INVALID_INPUT, result.reason)
+        } finally { service.close() }
+    }
     @Test @SdkSuppress(minSdkVersion = 33) fun pickerContractUsesOneImageWithoutAllowMultiple() {
         val intent = ActivityResultContracts.PickVisualMedia().createIntent(context,
             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))

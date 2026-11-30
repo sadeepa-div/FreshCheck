@@ -290,3 +290,46 @@ and prepared, produced a 106655-byte JPEG and discarded its exact file successfu
 or persistence was invoked. The smoke-test-created public fixture/diagnostic files were removed
 separately by the test operator, not by the Gallery pipeline. An older camera cache JPEG from
 another operation was left untouched; recovery of abandoned files remains outside this step.
+
+### Step 15 — real image inference, unsaved result ownership
+
+Analyse photo explicitly transfers PreparedScanImage from preparation to ScannerAnalysisController.
+The Activity-retained scanner owner holds both controllers across configuration changes. One
+operation owns the original request/mode/rescan ID, acquisition token and Instant throughout.
+ScanSubmission now adds nullable scannedAt: Instant with a default, matching Member 3's intended
+timestamp contract. Local real submissions use that original acquisition Instant, never save time.
+
+AndroidScannerAnalysis preprocesses upright software pixels on a serial background executor with
+explicit experimental STRETCH resizing, then calls the existing FreshnessClassifier (serialized CPU
+interpreter worker). Input stays RGB FLOAT32 0–255; no additional normalization/softmax or EXIF
+transform is applied. Model assets and dependency versions are unchanged. Technical failures
+produce an actionable error/retry, not a demo, fabricated class or successful assessment.
+
+Duplicate analyses are rejected. Request changes, cancellation and disposal invalidate delivery.
+Cancellation deliberately does not cancel the reader future: original bytes/pixels are retained
+until preprocessing/inference completes, then stale ownership is discarded. A failed analysis
+retains its image for explicit retry/discard; an unsaved result retains the image until Scan Again,
+exit or replacement. Classifier close is asynchronous and serialized after its native work.
+
+The existing model contract still lacks verified training indices and spatial preprocessing parity.
+Real numerical predictions are displayed as raw output indices/scores with an explicit validation
+notice. Until mapping is verified, the UI condition is Uncertain, confidence is absent, produce is
+Unidentified/Unknown, produceId/guidance are null and isDemo is false. No arbitrary threshold or
+food-safety claim is introduced. The separately labelled demo remains explicitly user-invoked.
+
+Local real results never pass a temporary cache URI to persistence, and their Save action reports
+integration pending without invoking a pretend repository save. Step 16 must import original bytes,
+acquire the pending lease, publish a managed URI, create/accept the exact timestamped submission and
+connect confirmed persistence to Member 3's coordinator. Current local results remain unsaved;
+production class-label interpretation also remains blocked on training/reference evidence.
+
+Step 15 validation (December 1, 2026): all four requested Gradle tasks passed; 189 JVM tests
+passed without failures/errors/skips; 80 Android tests compiled; lint reports 27 warnings,
+three hints and zero errors. The focused emulator run passed 50 of 51 cases initially; the sole
+failure was a new test asserting cleanup before its posted main callback. After correcting only
+that synchronization, the targeted test passed (1/1). Thus all 51 distinct focused cases are verified;
+the full 80-test suite was not executed. Actual production backend tests ran prepared Camera and
+Gallery JPEG fixtures through preprocessing and the bundled model, preserving original bytes/time
+and obtaining identical scores. Synthetic fixtures establish execution, not accuracy or phone parity.
+A stalled lint daemon recovered with a fresh-process build; no dependency/configuration change
+or disabled lint check was used. Full physical-device/lifecycle verification remains pending.

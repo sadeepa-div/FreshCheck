@@ -42,7 +42,7 @@ class ScannerGalleryTest {
         compose.onNodeWithText("Gallery").performScrollTo().performClick()
         compose.runOnIdle { gallery.respond(uri) }
     }
-    private fun ready() = compose.onNodeWithText("Gallery photo prepared. AI analysis is not connected yet.")
+    private fun ready() = compose.onNodeWithText("Gallery photo prepared. Ready for analysis.")
 
     @Test fun galleryWorksWithoutCameraPermissionAndLaunchesOneImageOnly() {
         content(); select()

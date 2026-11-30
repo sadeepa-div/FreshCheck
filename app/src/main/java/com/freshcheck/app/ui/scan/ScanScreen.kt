@@ -69,6 +69,7 @@ fun ScanScreen(
                 }
                 // The detailed feedback below the shutter can be outside a small viewport.
                 Text(when {
+                    state.analysisBusy -> "Analysing photo…"
                     state.capture.isCapturing -> "Capturing photo…"
                     image.isPreparing -> "Preparing photo…"
                     image.pickerOpen -> "Choose one photo"
@@ -113,6 +114,11 @@ fun ScanScreen(
             Text("Preparing photo… No AI analysis is running.")
             TextButton(actions.onCancelPreparation) { Text("Cancel preparation") }
         }
+        if (state.analysisBusy) {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+            Text("Analysing photo… No result has been produced yet.")
+            TextButton(actions.onCancelAnalysis) { Text("Cancel analysis") }
+        }
         if (image.image != null || state.capture.hasImage && !image.isPreparing) {
             if (image.image != null) {
                 Text("Selected photo", style = MaterialTheme.typography.labelLarge)
@@ -120,11 +126,14 @@ fun ScanScreen(
                     .background(Color(0xFF10291E))) { preparedImage() }
             }
             Text(when (image.image?.acquisition?.source) {
-                AcquisitionSource.Gallery -> "Gallery photo prepared. AI analysis is not connected yet."
-                AcquisitionSource.Camera -> "Photo captured and prepared. AI analysis is not connected yet."
+                AcquisitionSource.Gallery -> "Gallery photo prepared. Ready for analysis."
+                AcquisitionSource.Camera -> "Photo captured and prepared. Ready for analysis."
                 null -> "Photo captured. Preparing the photo…"
             })
             TextButton(actions.onDiscardCapture) { Text("Discard photo") }
+            Button(actions.onAnalyze, Modifier.fillMaxWidth(), enabled = !state.isAnalyzing && !imageBusy) {
+                Text(if (state.error == null) "Analyse photo" else "Retry analysis")
+            }
         }
         image.error?.let { Text(it.message, color = MaterialTheme.colorScheme.error) }
         if (image.cleanupPending) Text("A temporary photo could not be removed. Check available storage.",
@@ -145,7 +154,8 @@ fun ScanScreen(
             }
             if (state.isAnalyzing || imageBusy || state.capture.isCapturing) {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
-                Text(if (state.isAnalyzing) "Preparing sample analysis… No AI inference is running."
+                Text(if (state.analysisBusy) "Real AI analysis is running."
+                    else if (state.isAnalyzing) "Preparing sample analysis… No AI inference is running."
                     else "Finish photo selection or preparation before exploring samples.")
             } else ActionButton("Run demo analysis", onDemo, Modifier.fillMaxWidth())
         }

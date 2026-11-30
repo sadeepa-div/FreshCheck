@@ -18,7 +18,8 @@ data class ScannerUiState(
     val result: AnalysisResult? = null,
     val previewState: CameraPreviewState = CameraPreviewState.Inactive,
     val capture: CameraCaptureState = CameraCaptureState(),
-    val imagePreparation: ImagePreparationState = ImagePreparationState()
+    val imagePreparation: ImagePreparationState = ImagePreparationState(),
+    val analysisBusy: Boolean = false
 )
 data class ScannerActions(
     val onCapture: () -> Unit,
@@ -27,12 +28,15 @@ data class ScannerActions(
     val onRetryPreview: () -> Unit = {},
     val onCancelCapture: () -> Unit = {},
     val onDiscardCapture: () -> Unit = {},
-    val onCancelPreparation: () -> Unit = {}
+    val onCancelPreparation: () -> Unit = {},
+    val onAnalyze: () -> Unit = {},
+    val onCancelAnalysis: () -> Unit = {}
 )
 
 /** Request identity belongs to the coordinator. Member 2 must echo it in completed work. */
 data class ScanRequest(val requestId: String, val mode: ScanMode, val rescanFoodId: String? = null)
-data class ScanSubmission(val request: ScanRequest, val result: AnalysisResult) {
+data class ScanSubmission(val request: ScanRequest, val result: AnalysisResult,
+    val scannedAt: java.time.Instant? = null) {
     val rescanFoodId get() = request.rescanFoodId
 }
 
