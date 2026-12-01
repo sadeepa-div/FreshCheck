@@ -90,6 +90,59 @@ class ScannerAnalysisTest {
         assertNotNull(owner.state.error); assertNull(owner.state.completed)
         owner.reset(); assertEquals(1, image.releases)
     }
+    @Test fun importPinSurvivesResetAndCloseUntilReaderStops() {
+        val backend = Backend(); val owner = controller(backend); val image = Image()
+        owner.analyze(image); backend.work.single().complete(success())
+        val reader = owner.retainForPersistence(owner.state.completed!!)!!
+        assertSame(image.originalFile, reader.originalFile)
+        assertSame(image.info, reader.info)
+        owner.reset(); owner.close()
+        assertEquals(0, image.releases)
+        reader.close(); reader.close()
+        assertEquals(1, image.releases)
+    }
+    @Test fun pinsRejectBusyStaleAndNonExactResults() {
+        val backend = Backend(); val owner = controller(backend); val image = Image()
+        owner.analyze(image)
+        assertNull(owner.retainForPersistence(realSubmission(image.info, success())))
+        backend.work.single().complete(success())
+        val original = owner.state.completed!!
+        assertNull(owner.retainForPersistence(original.copy(scannedAt = time.plusSeconds(1))))
+        assertNull(owner.retainForPersistence(original.copy(request = request.copy(requestId = "other"))))
+        assertNull(owner.retainForPersistence(original.copy(result = original.result.copy(isDemo = true))))
+        assertNull(owner.retainForPersistence(original.copy(result = original.result.copy(imageUri = "borrowed"))))
+        owner.close(); assertNull(owner.retainForPersistence(original))
+    }
+    @Test fun everyReaderMustStopBeforeDisposal() {
+        val backend = Backend(); val owner = controller(backend); val image = Image()
+        owner.analyze(image); backend.work.single().complete(success())
+        val first = owner.retainForPersistence(owner.state.completed!!)!!
+        val second = owner.retainForPersistence(owner.state.completed!!)!!
+        owner.update(request.copy(requestId = "next"), true)
+        first.close(); assertEquals(0, image.releases)
+        second.close(); assertEquals(1, image.releases)
+    }
+    @Test fun releasingReaderDoesNotDisposeImageStillOwnedByScanner() {
+        val backend = Backend(); val owner = controller(backend); val image = Image()
+        owner.analyze(image); backend.work.single().complete(success())
+        owner.retainForPersistence(owner.state.completed!!)!!.close()
+        assertEquals(0, image.releases); assertSame(image, owner.currentImage())
+        owner.reset(); assertEquals(1, image.releases)
+    }
+    @Test fun deferredDisposalFailureIsReportedAfterReaderStops() {
+        val image = object : PreparedScanImage {
+            override val info = Image().info
+            override val originalFile = File("synthetic-failing-disposal")
+            override fun discard() = CompletableFuture<Unit>().also {
+                it.completeExceptionally(java.io.IOException("synthetic failure"))
+            }
+        }
+        val backend = Backend(); val owner = controller(backend)
+        owner.analyze(image); backend.work.single().complete(success())
+        val reader = owner.retainForPersistence(owner.state.completed!!)!!
+        owner.reset(); assertFalse(owner.state.cleanupPending)
+        reader.close(); assertTrue(owner.state.cleanupPending)
+    }
     @Test fun successfulRetryKeepsTheOriginalAcquisitionInstant() {
         val backend = Backend(); val owner = controller(backend); val image = Image(AcquisitionSource.Gallery)
         owner.analyze(image)

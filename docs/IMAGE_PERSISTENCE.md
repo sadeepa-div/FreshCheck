@@ -1,6 +1,70 @@
-# Image persistence — Phases 4B.1–4B.8
+# Image persistence — through Phase 5B.2
 
-## Scope
+## Current scanner bridge and ownership contract
+
+Phase 5B.2 installs the existing image/lease/publication/coordinator pipeline for local real
+Camera/Gallery results in production FreshCheckRoute. It adds no second image store/provider,
+registry format, lease format, journal, Room schema, backup rule or cleanup execution.
+
+ScannerAnalysisController.retainForPersistence validates the exact completed original submission,
+request and acquisition Instant. PreparedImageReaders issues a pin for the original encoded file;
+owner discard waits for every pin. This does not copy a preview bitmap or change EXIF/model inputs.
+The bridge keeps the pin through the structured import call, including cancellation, and closes it
+in finally after import readers have stopped. Scanner reset/navigation can release its own ownership
+without deleting an active reader's bytes. Existing temporary Camera/Gallery-copy cleanup remains
+exact-owned and asynchronous after readers stop; borrowed Gallery provider originals are untouched.
+
+RealScanPersistenceBridge, retained in the existing Activity ViewModel:
+- checks original non-demo request/time/mode and supports standalone Before Buying and existing-food
+  After Buying only; new-food details remain pending before import;
+- blocks any existing/incomplete/corrupt/unavailable durable request enrollment before re-import;
+- imports the original JPEG/PNG through InternalScanImageStore, compares MIME/byteCount/SHA-256
+  with PreparedImageInfo and verifies the managed bytes;
+- acquires a production pending lease, confirms its exact durable enrollment and Pending read-back;
+- publishes through PersistentScanImagePublication and resolves the exact authoritative identity;
+- copies ONLY the published URI into the immutable final submission, preserving original request,
+  mode, rescanFoodId, acquisition token evidence, actual scannedAt and abstaining real analysis;
+- requires existing owner acceptance, then calls the existing ManagedScanPersistenceCoordinator
+  once with the same Room database as the owner;
+- accepts only the coordinator's normal acknowledged exact Room confirmation and verified durable
+  release as Confirmed. The bridge never releases a lease or calls a direct legacy repository save.
+
+Known successful return metadata (image, lease and URI) is retained even on staging warnings.
+Full original/final input and read-only inspection results remain in the live owner when available.
+Warnings, publication/import failures, missing/changed bytes and acceptance failures never become
+a database success; any acquired ownership stays pending unless the coordinator's live success path
+authorizes release. No unreferenced image, old metadata, lease history or uncertain asset is deleted.
+
+Logical Back/discard/exit/Scan Again, Nutrition/Home navigation and owner request changes cancel the
+exact job. Rotation keeps it in the same owner. Cancellation waits for a structured import reader;
+after any storage boundary it reports reconciliation required. An already-entered Room write or
+release may have completed without acknowledgement. Never retry based only on missing Room data
+or a retained image. Save stays disabled for the consumed request; a new deliberate acquisition is
+not an uncertain-payload retry under another ID. Legacy externally provided submissions retain their
+old compatibility callback, but local managed saves and accepted managed results cannot call it.
+
+The UI's Inspect save evidence action is read-only. Raw reconcile(requestId) survives component
+recreation when durable records survive; exact inspect additionally needs the original complete
+ManagedScanSave. Neither method authorizes replay, ownership release, record repair or cleanup.
+The full analysis/details cannot be recovered from an intent fingerprint alone. Before-enrollment
+imports, interrupted acknowledgements, backup rollback/mixed generations, unsupported filesystem
+primitives, cross-process/nonparticipating writers, power loss and growing metadata remain explicit
+limitations. No filesystem/Room atomicity is claimed. Retention deletionAuthorized remains false.
+
+The provider remains private, same-UID, read-only, grant-disabled and integrity-checking. The image
+renderer can read registered content URIs when bytes/metadata remain available; device/restart
+verification is still required. ProduceImage's existing EXIF orientation mismatch remains open:
+stored original bytes are deliberately not re-encoded to conceal it.
+
+Phase 5B.2 adds five JVM retained-reader cases and 26 bridge tests, plus nine real Android
+preparation/provider/Room cases and five scanner UI cases. Final validation: all 546 JVM tests
+passed with zero failures/skips; assembleDebug and assembleDebugAndroidTest passed (208 compiled
+Android methods); lint passed with zero errors, 37 warnings and three notes. Synthetic results/images
+are test fixtures, not production AI assessments. Native tests have NOT been run on Android.
+See [integration contracts](INTEGRATION_CONTRACTS.md#phase-5b2-validation) for final task/count results
+and [handoff](MEMBER3_BACKEND_HANDOFF.md) for the physical-device checklist and team inputs.
+
+## Historical scope — Phases 4B.1–4B.8
 
 This is an isolated Member 3 image persistence foundation on feature/database-reminders.
 Phase 4B.1 provides app-private image storage; Phase 4B.2 provides durable pending leases.

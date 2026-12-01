@@ -30,6 +30,12 @@ fun FreshCheckRoute(notificationTarget: NotificationFoodTarget? = null, onNotifi
     val data by owner.uiState.collectAsStateWithLifecycle()
     val reminderData by owner.reminderUi.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
+    val scannerPersistence = remember(owner, context) {
+        owner.scannerPersistence { retainedScope ->
+            RealScanPersistenceBridge(retainedScope, { productionScannerPersistenceBackend(context, owner) },
+                { request -> owner.scanRequests.value == request })
+        }
+    }
     val base = remember(owner, scope, data.inventoryConnected) { owner.integrationActions(scope, data.inventoryConnected) }
     val notifications = remember(context) { AndroidReminderNotifications(context) }
     val preferences = remember(context) { ReminderPreferencesStore(context) }
@@ -86,7 +92,9 @@ fun FreshCheckRoute(notificationTarget: NotificationFoodTarget? = null, onNotifi
         val target = notificationTarget
         if (target != null && data.inventoryConnected && !owner.openNotificationFood(target)) onNotificationConsumed()
     }
-    FreshCheckApp(data = data.copy(reminderData = reminderData), actions = actions, production = true)
+    CompositionLocalProvider(LocalScannerPersistence provides scannerPersistence) {
+        FreshCheckApp(data = data.copy(reminderData = reminderData), actions = actions, production = true)
+    }
 
     if (permissionDialog) {
         val permanentlyBlocked = Build.VERSION.SDK_INT >= 33 && preferences.permissionAsked() &&

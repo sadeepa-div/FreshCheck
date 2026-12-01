@@ -1,17 +1,159 @@
-# FreshCheck integration contracts — Phase 5B.1
+# FreshCheck integration contracts — Phase 5B.2
 
-Room inventory/history/outcomes and reminders are connected through FreshCheckRoute and
-FreshCheckViewModel. CameraX, Gallery and real numerical inference are now combined on the
-integration branch. The managed Camera/AI persistence bridge and new-food form remain pending.
-Managed image coordination/recovery factories are explicit backend APIs, not an installed scanner adapter.
-Reminder preferences use the existing private SharedPreferences store; no DataStore integration is claimed.
+## Current production scanner persistence boundary
 
-See [MEMBER3_BACKEND_HANDOFF.md](MEMBER3_BACKEND_HANDOFF.md) for the current wiring audit,
-exact save sequence, issue register, team inputs and unexecuted device checklist. Readiness is
-READY WITH BLOCKERS describes the historical backend handoff. Its 344 JVM / 116 Android method
-counts are Member 3 branch evidence; Member 2's historical results are retained separately below.
-The Phase 5B.1 section records the combined boundary and validation. Historical phase wording below
-describes its original boundary unless superseded explicitly.
+Baseline: integration/camera-backend-phase5b, clean HEAD 3ba4595 (parents 048e312 and
+4a45863), zero ahead/behind its tracked origin. No new merge, branch change, staging,
+commit or push is part of this phase. The historical Member 1 branch restriction in
+AGENTS.md is superseded by the explicit integration authorization; AGENTS.md is unchanged.
+
+CameraX/Gallery preparation and real numerical LiteRT inference remain Member 2's existing
+implementation. FreshCheckRoute now installs LocalScannerPersistence using a
+RealScanPersistenceBridge retained by the SAME FreshCheckViewModel that owns accepted analysis
+and the Room repository. Construction and filesystem work run on IO. No Activity or UI completion
+lambda is retained. State contains metadata only; the reader pin temporarily retains its prepared
+resource (including pixels) until import readers stop. FreshCheckViewModelFactory and the bridge production
+factory both use FreshCheckDatabase.getInstance(applicationContext). Tests can explicitly supply
+their isolated in-memory database to the same internal backend factory.
+
+| Workflow | Current integration | Required behavior |
+| --- | --- | --- |
+| Before Buying, no food association | Enabled for valid non-demo local results | One standalone history record, foodId/originalFoodId null, no food creation |
+| After Buying, existing food | Enabled, subject to the existing active-food/acceptance checks | Original rescanFoodId preserved; append history without replacing the item |
+| After Buying, no existing food | Explicitly pending; rejected before taking an import reader | Member 1 must collect validated FoodCreationDetails; no default quantity, storage, dates, name or catalogue ID |
+| Before Buying with a rescan association | Rejected by this adapter | It does not rewrite a rescan request into standalone history |
+| Explicit demo | Unsaved demonstration | Never import, enroll, publish, accept or write demo data |
+| Legacy externally supplied submission | Existing compatibility callback retained | Not the path for a local Camera/Gallery result; never call both paths |
+
+### Exact original-image to Room sequence
+
+1. FreshCheckApp registers the original ScanRequest with the existing owner. Acquisition preserves
+   that complete request, camera shutter-acceptance/gallery-selection Instant and operation token.
+2. ScannerAnalysisController retains the owned original encoded file through completed inference.
+   retainForPersistence(originalSubmission) validates exact completed payload/request/event time
+   and issues a RetainedScanImageReader. currentImage() remains a preview borrow, not an import pin.
+3. The bridge consumes the request once for this owner, then checks durable attempt evidence.
+   Only NotEnrolled proceeds to a fresh import. Ready/Recorded/Incomplete/Corrupt/Unavailable
+   evidence blocks this invocation before importing; no existing lease is adopted.
+4. InternalScanImageStore.importImage reads the pinned original JPEG/PNG file on IO. It receives
+   a borrowed local file URI only as an import SOURCE. That cache path is never persisted as imageUri.
+   The pin closes in finally only after the structured import call has stopped its readers.
+5. Compare imported format MIME, actual byte count and SHA-256 with PreparedImageInfo, then verify
+   managed bytes. Mismatch/warning/failure stops; immutable managed bytes are retained.
+6. ScanImageLeaseManager.create(...).acquire(originalRequestId, image) performs fresh durable
+   enrollment. The adapter confirms Ready(exactLease) and re-reads the exact Pending lease.
+7. PersistentScanImagePublication publishes the verified identity. The production resolver must
+   return Managed(the exact same image). Ownership is never inferred from the URI text or filename.
+8. Build final = original.copy(result = original.result.copy(imageUri = publishedUri)).
+   Request object/ID/mode/rescanFoodId, original Instant including nanoseconds, label, real result,
+   nullable confidence, Unknown identity and demo provenance are otherwise unchanged.
+9. Existing FreshCheckViewModel.acceptAnalysis(final) must return Accepted. The bridge never
+   retargets the owner's current request to accept a stale result. Acceptance alone is not a save.
+10. Call ManagedScanPersistenceCoordinator.save(ManagedScanSave(final, image, lease)) exactly once.
+    Its existing writer calls the same accepted-owner save path, durable attempt reservation,
+    Room transaction, exact read-back, acknowledged-success lease release and Released read-back.
+    The bridge itself never writes a repository/DAO, reserves a second attempt or releases a lease.
+
+Known successful image/lease/URI return values remain in the live failure evidence even when
+their operation reports staging warnings. Unknown acknowledgements cannot be reconstructed as
+success. The bridge retains the full final ManagedScanSave when available for exact read-only
+inspection; the existing durable journal remains the restart evidence mechanism.
+
+### Ownership, cancellation and UI completion
+
+PreparedImageReaders defers the existing image owner's asynchronous discard until ALL import
+pins close. Reset, discard, close, Scan Again and navigation cannot unlink an active import source.
+The preparation/analysis ownership protocol and normal exact-owned temporary cleanup remain;
+the import does not take permission ownership or delete a borrowed Gallery original. Inference's
+existing future-completion reader barrier is unchanged.
+
+Bridge jobs belong to the Activity ViewModel, so rotation does not restart a save. Logical scanner
+exits/resets and owner request changes explicitly cancel the exact request's save. Back/discard can
+keep the same request ID, so cancellation is explicit rather than relying only on request inequality.
+A structured import must finish stopping its reader before the pin closes. A Room write already
+entered may commit despite cancellation; cancellation never proves rollback or authorizes retry.
+
+States are Idle, Preparing, Saving, Confirmed, Failed and ReconciliationRequired. Save is disabled
+after the first invocation for that request, including failures; there is no implicit retry.
+Confirmed is displayed only for the coordinator's acknowledged exact Room result and lease-release
+confirmation, with matching request/food receipt. ReconciliationRequired is not a successful save,
+even if read-only Room evidence later contains a row. Inspect save evidence invokes only reconcile
+and, when full original input remains, inspect. It never promotes uncertainty to Confirmed, mutates,
+republishes, releases, repairs or deletes anything. The original result's raw model diagnostics remain
+visible after acceptance replaces its local display with the final managed-URI submission.
+
+State and callbacks are scoped to the exact original request; animated outgoing actions cannot
+confirm a newer request. After acceptance, the retained managed-save entry blocks the legacy
+onSubmit callback too. A deliberate Scan Again means a NEW acquisition, not resubmitting an old
+uncertain payload with a replacement request ID.
+
+### Remaining team decisions and runtime limits
+
+- Member 1: implement a real details form for new After Buying food. Collect name, category, finite
+  positive quantity, unit, storage and added date, with explicit optional re-check/notes/produceId.
+  Validate it, retain the original accepted request/event and extend the bridge's reviewed creation
+  input to the existing atomic food-plus-initial-scan coordinator contract. No form is supplied here.
+- Member 2: training-index evidence, canonical catalogue mapping and spatial preprocessing parity
+  are still unverified. Preserve Unidentified produce / Unknown / Uncertain, null confidence,
+  null produceId and null guidance. Current Room/ViewModel validation permits this honest history
+  snapshot. No mapper, model asset, threshold or validation rule is weakened by this phase.
+- Display: originals retain their EXIF bytes. Preparation shows upright pixels; ProduceImage still
+  decodes without applying EXIF. Accepted result/history display can differ in rotation/reflection.
+  A separate reviewed display correction with generated eight-orientation tests is required.
+- Recovery: there is no atomic transaction across filesystem and Room. Import-before-enrollment
+  can leave an image without request evidence. Full payload and UI state are not durable and cannot
+  be reconstructed from journal hashes. Use existing reconcile(requestId) for read-only restart
+  evidence; no automatic replay, release, adoption or cleanup is installed.
+- Single-process UI/lease synchronization is not global or cross-process writer exclusion. Existing
+  durable reservations and Room unique requestId protection remain conditional on preserved evidence.
+  Backup/restore settings are unchanged; mixed generations, rolled-back reservation evidence,
+  power loss, storage limits and permanent metadata growth remain existing limitations.
+- Physical-device testing is required for actual CameraX/Picker grants, orientation, provider reads
+  after process kill, cancellation while importing/saving, request changes, external-UID denial,
+  Room history/rescans, reminders, reboot and restore. Compilation is not Android execution.
+
+See the current Phase 5B.2 sections in [image persistence](IMAGE_PERSISTENCE.md) and
+[backend handoff](MEMBER3_BACKEND_HANDOFF.md). Reminder preferences/WorkManager behavior,
+Room version 1/exported schema, provider security and backup policy remain unchanged.
+
+### Phase 5B.2 validation
+
+December 1, 2026, final run after explicit cancellation hardening:
+
+| Requested task/check | Actual result |
+| --- | --- |
+| :app:assembleDebug | Passed |
+| :app:testDebugUnitTest | 546 passed; 0 failed; 0 skipped, confirmed in generated Gradle HTML summary |
+| :app:assembleDebugAndroidTest | Passed compilation/packaging; 208 test methods in compiled sources, not Android execution |
+| :app:lintDebug | Passed; 0 errors, 37 warnings, 3 notes |
+| git diff --check | Passed; new untracked source files independently checked for trailing whitespace/conflict markers |
+| Git index/status | Empty index; cached diff check passed; 9 modified and 6 intentional new untracked files, all unstaged |
+
+The four tasks ran with .\\gradlew.bat through Android Studio's shell tool, using only a process-local
+JAVA_HOME pointing to Android Studio's existing JBR. Final build: BUILD SUCCESSFUL in 58s.
+All executed JVM runs passed. The 515-test baseline gained five ownership tests and 26 bridge
+tests (31 additions). The ownership guard was tested before any import wiring was installed.
+The final three bridge tests cover explicit same-request discard, mismatched cancellation identity
+and cancellation during a Room wait. No synthetic test result is wired into production inference.
+
+Android compilation adds nine real preparation/managed provider/Room integration cases and five
+UI cases to 194 existing methods. The native suite uses generated JPEG/PNG fixtures, isolated
+filesDir/cacheDir and in-memory Room; UI port cases explicitly use synthetic ports. None of the
+208 methods was executed in this phase, and no emulator was started. Actual process termination,
+native provider security/IO, SQLite execution, CameraX/Picker grants and lifecycle behavior remain
+device validation work. Historical InventoryFlowTest runtime failure evidence is not a new result
+from this phase and is not claimed fixed by compilation.
+
+Lint totals match Phase 5B.1. The only finding touching a modified production file is the existing
+FreshCheckRoute Uri.parse -> KTX suggestion in notification settings code, outside changed lines.
+No new bridge/guard/test lint finding, baseline, suppression or dependency upgrade was introduced.
+
+## Historical contracts and phase evidence
+
+The remaining sections preserve their original phase boundaries and results. The Phase 5B.2
+contract above supersedes older statements that scanner persistence is entirely unwired.
+Member 3's historical 344/116 and Member 2's earlier device results are separate evidence;
+neither is a combined Phase 5B.2 Android runtime pass.
 
 Member 3 Phase 2 connects the Room foundation through FreshCheckRoute and FreshCheckViewModel.
 See [DATABASE_UI_INTEGRATION.md](DATABASE_UI_INTEGRATION.md) for lifecycle, callbacks, timestamp requirements and pending scanner inputs.

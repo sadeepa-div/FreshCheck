@@ -39,6 +39,11 @@ class FreshCheckViewModel(
     /** Member 2 can observe request identity without owning navigation or database state. */
     val scanRequests: StateFlow<ScanRequest?> = currentRequest.asStateFlow()
     private val savedRequests = mutableSetOf<String>()
+    private var scannerPersistence: RealScanPersistenceBridge? = null
+
+    /** Retains jobs, source pins and exact failure evidence across Activity configuration changes. */
+    internal fun scannerPersistence(factory: (CoroutineScope) -> RealScanPersistenceBridge): RealScanPersistenceBridge =
+        scannerPersistence ?: factory(viewModelScope).also { scannerPersistence = it }
     private var readError: String? = null
     private var commandError: String? = null
 
@@ -199,11 +204,13 @@ class FreshCheckViewModel(
 
     fun onScanRequest(request: ScanRequest) {
         if (request == currentRequest.value) return
+        currentRequest.value?.let { scannerPersistence?.cancel(it) }
         currentRequest.value = request
         mutableState.update { it.copy(completedAnalysis = null) }
     }
 
     fun onScanClosed() {
+        currentRequest.value?.let { scannerPersistence?.cancel(it) }
         currentRequest.value = null
         mutableState.update { it.copy(completedAnalysis = null) }
     }

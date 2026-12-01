@@ -24,6 +24,9 @@ fun AnalysisResultScreen(
     result: AnalysisResult, mode: ScanMode, actions: ResultActions,
     rescanFoodId: String? = null,
     modelOutput: String? = null,
+    saveEnabled: Boolean = true,
+    saveStatus: String? = null,
+    onInspectSave: (() -> Unit)? = null,
     image: @Composable (String?) -> Unit = {
         ProduceImage(it, "Produce scan image", Modifier.fillMaxWidth().height(190.dp))
         Text(if (it == null) "Produce illustration · no photo supplied" else "Selected scan image · local URI",
@@ -57,13 +60,15 @@ fun AnalysisResultScreen(
         if (result.guidance != null && result.condition != FreshnessCondition.VisiblySpoiled && result.condition != FreshnessCondition.Uncertain)
             TextButton({ expanded = !expanded }) { Text(if (expanded) "Hide Storage Tips" else "View Storage Tips") }
         ActionButton("Scan Again", actions.onScanAgain, Modifier.fillMaxWidth())
-        if (mode == ScanMode.AfterBuying || !result.isDemo) OutlinedButton(actions.onSave, Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
+        if (mode == ScanMode.AfterBuying || !result.isDemo) OutlinedButton(actions.onSave, Modifier.fillMaxWidth().heightIn(min = 52.dp), enabled = saveEnabled) {
             Text(when {
                 mode == ScanMode.BeforeBuying -> "Save scan to history"
                 rescanFoodId != null -> "Save rescan"
                 else -> "Save to My Food · pending"
             })
         } else Text("Before Buying · view this assessment without saving.", style = MaterialTheme.typography.bodySmall)
+        saveStatus?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+        onInspectSave?.let { TextButton(it) { Text("Inspect save evidence · read only") } }
         OutlinedButton(actions.onNutrition, Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("View Nutrition") }
         if (result.condition != FreshnessCondition.VisiblySpoiled && result.condition != FreshnessCondition.Uncertain) {
             OutlinedButton(actions.onReminder, Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Set Reminder · pending") }

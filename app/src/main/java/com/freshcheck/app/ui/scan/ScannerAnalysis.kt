@@ -49,6 +49,7 @@ internal class ScannerAnalysisController(
     private var closed = false
     private var pending: Operation? = null
     private var retained: PreparedScanImage? = null
+    private val importReaders = java.util.IdentityHashMap<PreparedScanImage, PreparedImageReaders>()
     private class Operation(val image: PreparedScanImage)
 
     fun update(request: ScanRequest, active: Boolean) {
@@ -108,6 +109,17 @@ internal class ScannerAnalysisController(
 
     fun currentImage(): PreparedScanImage? { checkMain(); return retained }
 
+    /** Exact completed inference only. Navigation may dispose the owner, but never this reader. */
+    fun retainForPersistence(submission: ScanSubmission): RetainedScanImageReader? {
+        checkMain()
+        if (closed || !active || pending != null || state.completed != submission ||
+            request != submission.request || submission.result.isDemo) return null
+        val image = retained ?: return null
+        if (image.info.acquisition.request != submission.request ||
+            image.info.acquisition.acquiredAt != submission.scannedAt) return null
+        return importReaders.getOrPut(image) { PreparedImageReaders(image) }.retain()
+    }
+
     fun reset() {
         checkMain()
         // The stale completion releases a pending image only after its reader has finished.
@@ -123,7 +135,7 @@ internal class ScannerAnalysisController(
     }
 
     private fun dispose(image: PreparedScanImage) {
-        image.discard().whenComplete { _, failure -> main.execute {
+        (importReaders.remove(image)?.discard() ?: image.discard()).whenComplete { _, failure -> main.execute {
             if (!closed && failure != null) publish(state.copy(cleanupPending = true))
         } }
     }

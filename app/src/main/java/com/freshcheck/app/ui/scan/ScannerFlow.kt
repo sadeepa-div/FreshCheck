@@ -14,6 +14,8 @@ import com.freshcheck.app.ui.theme.FreshCheckTheme
 import kotlinx.coroutines.delay
 import com.freshcheck.app.navigation.UiOperationResult
 import com.freshcheck.app.integration.rememberUiCompletionGate
+import com.freshcheck.app.integration.LocalScannerPersistence
+import com.freshcheck.app.integration.ScannerSavePhase
 
 /**
  * Real acquisition and explicit model analysis, with a separately labelled demo.
@@ -45,6 +47,12 @@ fun ScannerFlow(modeLabel: String, onMode: (String) -> Unit, onClose: () -> Unit
     val images = rememberScannerImages(request, scannerActive)
     val analysis = images.analysisState
     val localSubmission = analysis.completed?.takeIf { it.request == request }
+    val persistence = LocalScannerPersistence.current
+    val persistenceStates = persistence?.states?.collectAsState()?.value.orEmpty()
+    val managedSave = persistenceStates[request.requestId]?.takeIf { it.original.request == request }
+    val managedPhase = managedSave?.phase ?: ScannerSavePhase.Idle
+    var retainedDiagnostics by rememberSaveable(request) { mutableStateOf<String?>(null) }
+    SideEffect { analysis.prediction?.let { retainedDiagnostics = predictionDetails(it) } }
     val previewActive = scannerActive && localSubmission == null && !analysis.busy &&
         !images.state.pickerOpen && !images.state.isPreparing
     val currentScannerActive by rememberUpdatedState(scannerActive)
@@ -55,6 +63,7 @@ fun ScannerFlow(modeLabel: String, onMode: (String) -> Unit, onClose: () -> Unit
     // Its stale busy flag must not block Gallery after the visible camera state is inactive.
     val displayCapture = if (previewActive && permissionGranted) captureState else CameraCaptureState()
     val closeScanner = {
+        persistence?.cancel(request)
         images.controller.update(request, false)
         images.analysis.update(request, false)
         captureControl?.cancel(); leaving = true; onClose()
@@ -67,7 +76,7 @@ fun ScannerFlow(modeLabel: String, onMode: (String) -> Unit, onClose: () -> Unit
     val submission = localSubmission ?: externalSubmission
     val displayed = when {
         submission != null -> ScannerDisplayedResult(submission.result, submission.request, submission,
-            if (localSubmission != null) analysis.prediction?.let(::predictionDetails) else null,
+            if (localSubmission != null) analysis.prediction?.let(::predictionDetails) else retainedDiagnostics,
             localSubmission != null)
         externalResult != null -> ScannerDisplayedResult(externalResult, request)
         stage == "result" -> ScannerDisplayedResult(DemoResults.create(condition), request)
@@ -84,7 +93,7 @@ fun ScannerFlow(modeLabel: String, onMode: (String) -> Unit, onClose: () -> Unit
     }
     BackHandler {
         if (message != null) message = null
-        else if (analysis.busy || localSubmission != null) images.analysis.reset()
+        else if (analysis.busy || localSubmission != null) { persistence?.cancel(request); images.analysis.reset() }
         else if (stage != "scanner") stage = "scanner"
         else closeScanner()
     }
@@ -93,13 +102,27 @@ fun ScannerFlow(modeLabel: String, onMode: (String) -> Unit, onClose: () -> Unit
             val result = shown.result
             val shownSubmission = shown.submission
             AnalysisResultScreen(result, shown.request.mode, ResultActions(
-                onScanAgain = { images.analysis.reset(); previewState = CameraPreviewState.Inactive; stage = "scanner"; onNewRequest() },
-                onHome = { images.analysis.update(request, false); onHome() },
+                onScanAgain = {
+                    if (shown.request == currentRequest) {
+                        persistence?.cancel(shown.request)
+                        images.analysis.reset(); previewState = CameraPreviewState.Inactive; stage = "scanner"; onNewRequest()
+                    }
+                },
+                onHome = {
+                    if (shown.request == currentRequest) {
+                        persistence?.cancel(shown.request); images.analysis.update(request, false); onHome()
+                    }
+                },
                 onSave = {
                     if (shown.request != currentRequest || shown.request.mode != currentMode)
                         message = "This scan request is stale. Nothing saved."
                     else if (result.isDemo) message = "Inventory integration pending. This sample has not been saved."
-                    else if (shown.local) message = "Managed image persistence integration pending. Nothing saved."
+                    else if (managedSave != null) message = managedSave.message
+                    else if (shown.local) {
+                        if (persistence == null || shownSubmission == null)
+                            message = "Managed image persistence integration pending. Nothing saved."
+                        else persistence.save(shownSubmission) { images.analysis.retainForPersistence(shownSubmission) }
+                    }
                     else if (shownSubmission?.scannedAt == null)
                         message = "The complete original timestamped submission is required. Nothing saved."
                     else if (!saving) {
@@ -115,16 +138,29 @@ fun ScannerFlow(modeLabel: String, onMode: (String) -> Unit, onClose: () -> Unit
                         })
                     }
                 },
-                onNutrition = { onNutritionForProduce(result.produceId) },
+                onNutrition = {
+                    if (shown.request == currentRequest) {
+                        persistence?.cancel(shown.request); onNutritionForProduce(result.produceId)
+                    }
+                },
                 onReminder = { message = "Reminder integration pending. No reminder has been scheduled." }
             ), rescanFoodId = shown.request.rescanFoodId,
                 modelOutput = shown.details,
+                saveEnabled = !saving && managedPhase == ScannerSavePhase.Idle,
+                saveStatus = managedSave?.let { "${it.phase.name}: ${it.message}" } ?: if (!result.isDemo && persistence != null) {
+                    if (shown.request.mode == ScanMode.AfterBuying && shown.request.rescanFoodId == null)
+                        "New food saving pending · explicit food details form required."
+                    else "Not saved · Save imports the original photo and waits for Room confirmation."
+                } else null,
+                onInspectSave = if (managedSave != null && managedPhase != ScannerSavePhase.Preparing &&
+                    managedPhase != ScannerSavePhase.Saving) ({ persistence?.inspect(shown.request.requestId); Unit }) else null,
                 image = { uri ->
                     if (shown.local) Box(Modifier.fillMaxWidth().height(190.dp)) { images.analysisPreview.invoke(this) }
                     else com.freshcheck.app.ui.components.ProduceImage(uri, "Produce scan image",
                         Modifier.fillMaxWidth().height(190.dp))
                 })
         } else ScanScreen(mode, {
+            persistence?.cancel(request)
             images.controller.update(request, false); images.analysis.update(request, false); captureControl?.cancel(); onMode(it.label)
         },
             ScannerUiState(cameraReady = displayPreview == CameraPreviewState.Streaming,
@@ -145,13 +181,14 @@ fun ScannerFlow(modeLabel: String, onMode: (String) -> Unit, onClose: () -> Unit
                     previewRetryKey++
                 }, onCancelCapture = { captureControl?.cancel() },
                 onDiscardCapture = {
+                    persistence?.cancel(request)
                     images.controller.cancelPreparation(); images.controller.discard(); images.analysis.reset(); captureControl?.discard()
                 }, onCancelPreparation = { images.controller.cancelPreparation() },
                 onAnalyze = {
                     images.analysis.update(request, scannerActive)
                     val image = images.controller.takePreparedImage()
                     if (image != null) images.analysis.analyze(image) else images.analysis.retry()
-                }, onCancelAnalysis = { images.analysis.reset() }),
+                }, onCancelAnalysis = { persistence?.cancel(request); images.analysis.reset() }),
             condition, { conditionName = it.name },
             onDemo = {
                 images.controller.update(request, false); images.analysis.update(request, false); captureControl?.cancel()
@@ -173,7 +210,7 @@ fun ScannerFlow(modeLabel: String, onMode: (String) -> Unit, onClose: () -> Unit
             }, preparedImage = if (images.state.image != null) images.preview else images.analysisPreview)
     }
     message?.let {
-        AlertDialog(onDismissRequest = { message = null }, title = { Text("Coming soon") },
+        AlertDialog(onDismissRequest = { message = null }, title = { Text("Scan status") },
             text = { Text(it) }, confirmButton = { TextButton({ message = null }) { Text("Got it") } })
     }
 }
