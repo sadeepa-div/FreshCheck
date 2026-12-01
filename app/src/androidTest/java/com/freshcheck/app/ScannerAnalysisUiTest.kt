@@ -53,7 +53,15 @@ class ScannerAnalysisUiTest {
         compose.onNodeWithText("DEMONSTRATION · SAMPLE DATA").assertDoesNotExist()
         compose.onNodeWithText("Rescan for food item · existing-food").assertExists()
         compose.onNodeWithText("Real model inference completed.", substring = true).assertExists()
-        compose.onNodeWithText("Save to My Food · pending").performScrollTo().performClick()
+        compose.onNodeWithText("Save rescan").performScrollTo().performClick()
+        compose.onNodeWithText("Managed image persistence integration pending. Nothing saved.").assertExists()
+        compose.runOnIdle { assertEquals(0, saves) }
+    }
+    @Test fun realBeforeBuyingResultCannotUseTheLegacyHistoryCallback() {
+        request = ScanRequest("before-analysis", ScanMode.BeforeBuying)
+        content(); start()
+        compose.runOnIdle { work.single().complete(success()) }
+        compose.onNodeWithText("Save scan to history").performScrollTo().performClick()
         compose.onNodeWithText("Managed image persistence integration pending. Nothing saved.").assertExists()
         compose.runOnIdle { assertEquals(0, saves) }
     }

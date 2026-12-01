@@ -35,6 +35,7 @@ data class ScannerActions(
 
 /** Request identity belongs to the coordinator. Member 2 must echo it in completed work. */
 data class ScanRequest(val requestId: String, val mode: ScanMode, val rescanFoodId: String? = null)
+/** scannedAt is Member 2's actual event instant; null keeps legacy/demo callers display-only. */
 data class ScanSubmission(val request: ScanRequest, val result: AnalysisResult,
     val scannedAt: java.time.Instant? = null) {
     val rescanFoodId get() = request.rescanFoodId
@@ -43,3 +44,14 @@ data class ScanSubmission(val request: ScanRequest, val result: AnalysisResult,
 /** Reject late completions, changed modes and changed food associations. */
 fun analysisFor(request: ScanRequest, completed: ScanSubmission?): AnalysisResult? =
     completed?.takeIf { it.request == request }?.result
+
+/** Compatibility selection only, never analysis acceptance or timestamp/URI reconstruction. */
+internal fun providedScanFor(
+    request: ScanRequest,
+    mode: ScanMode,
+    displayedResult: AnalysisResult?,
+    submission: ScanSubmission?
+): ScanSubmission? = submission?.takeIf {
+    it.request == request && it.request.mode == mode &&
+        (displayedResult == null || it.result == displayedResult)
+}

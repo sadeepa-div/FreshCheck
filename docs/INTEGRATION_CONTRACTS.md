@@ -1,6 +1,21 @@
-# FreshCheck UI integration contracts — Phase 6A
+# FreshCheck integration contracts — Phase 5B.1
 
-This describes UI boundaries, not implemented CameraX, LiteRT, Room, DataStore or reminder services.
+Room inventory/history/outcomes and reminders are connected through FreshCheckRoute and
+FreshCheckViewModel. CameraX, Gallery and real numerical inference are now combined on the
+integration branch. The managed Camera/AI persistence bridge and new-food form remain pending.
+Managed image coordination/recovery factories are explicit backend APIs, not an installed scanner adapter.
+Reminder preferences use the existing private SharedPreferences store; no DataStore integration is claimed.
+
+See [MEMBER3_BACKEND_HANDOFF.md](MEMBER3_BACKEND_HANDOFF.md) for the current wiring audit,
+exact save sequence, issue register, team inputs and unexecuted device checklist. Readiness is
+READY WITH BLOCKERS describes the historical backend handoff. Its 344 JVM / 116 Android method
+counts are Member 3 branch evidence; Member 2's historical results are retained separately below.
+The Phase 5B.1 section records the combined boundary and validation. Historical phase wording below
+describes its original boundary unless superseded explicitly.
+
+Member 3 Phase 2 connects the Room foundation through FreshCheckRoute and FreshCheckViewModel.
+See [DATABASE_UI_INTEGRATION.md](DATABASE_UI_INTEGRATION.md) for lifecycle, callbacks, timestamp requirements and pending scanner inputs.
+See [DATABASE_FOUNDATION.md](DATABASE_FOUNDATION.md) for the Phase 1 schema and retention policy.
 
 ## IDs and provenance
 
@@ -25,7 +40,8 @@ ScanRequest contains requestId, ScanMode and optional rescanFoodId.
 Preserve all three from Food Details through capture/inference/result and persistence.
 A food rescan never creates a replacement food ID. An explicit new scan uses a new request ID; Scan Again within the flow retains the food association.
 AnalysisResult contains visible condition, nullable finite confidence in [0,1], optional URI/timestamp/guidance and canonical produceId.
-ScanSubmission combines the request with AnalysisResult. This is an unsaved proposal, not a stored scan record.
+ScanSubmission combines the request with AnalysisResult and optional scannedAt: Instant. This is an unsaved proposal, not a stored scan record.
+Production acceptance/saving requires the actual scannedAt supplied by Member 2; a display label or current-time fallback is not used.
 Supply the original request with completion so stale inference output cannot attach to a newer request.
 
 Existing ScannerUiState, ScannerActions and ScanScreen preview slot remain available. Member 2 must provide:
@@ -46,13 +62,28 @@ Failed(message) leaves the record available and displays failure feedback. Defau
 
 AppIntegrationActions.saveScan receives ScanSubmission and a UiOperationResult callback.
 If rescanFoodId is present, validate it and append the scan transactionally to that item.
-If it is missing, retain standalone Before Buying history without requiring an inventory item.
+If it is missing for Before Buying, retain standalone history without requiring an inventory item.
+A new After Buying item instead requires the explicit creation path and FoodCreationDetails below.
 Assign the real scan ID in the persistence layer, return confirmation only after commit and update observable snapshots.
 Never persist isDemo results.
 
+Member 3 Phase 4A adds a backend-only creation path:
+FreshCheckViewModel.createFoodFromScan(FoodCreationDetails, ScanSubmission) returns
+DatabaseResult<CreatedFoodFromScan>. It requires the exact currently accepted timestamped
+After Buying submission with no rescanFoodId. FoodCreationDetails is explicit user input,
+not a replacement UI model: name, category, quantity, unit, storage and added date are required;
+re-check date, notes and canonical produceId are optional. Demo details are rejected too.
+The repository generates distinct UUIDs and commits food plus its initial scan together.
+The generated food ID is attached to database records; the original request remains unchanged.
+No input form, new action-contract callback, capture/inference adapter or navigation was added.
+The existing saveScan action still rejects new-food saves without those explicit details.
+See [Phase 4A backend contract](DATABASE_UI_INTEGRATION.md#phase-4a--atomic-new-food-and-initial-scan-backend).
+
 HistoryActions is reused for individual deletion/clearing capabilities. Keep capabilities false until repository operations can confirm completion.
-Reminder actions/settings remain pending: connect permission, channel, stored reminder and scheduler states separately. A re-check date is not proof of scheduling.
-No reminder service or database is implemented by this phase.
+Member 3 Phase 3 now connects reminder actions/settings, persistent switches, WorkManager and permission/channel-aware notifications.
+See [REMINDER_NOTIFICATIONS.md](REMINDER_NOTIFICATIONS.md) for lifecycle, consistency, tap navigation and validation.
+A saved re-check date or enabled flag is not proof of enqueued work or displayed notification.
+AppUiData.reminderData and AppIntegrationActions.reminders supply the separate reminder UI boundary.
 
 ## Async behavior and lifecycle
 
@@ -66,7 +97,75 @@ No reminder service or database is implemented by this phase.
 ## Images and nutrition
 
 ProduceImage receives local content/file URIs, decodes off main thread with downsampling and uses an illustration on missing/unreadable input.
-Member 2/3 owns durable URI permissions, retention and deletion. Remote URLs are not downloaded.
+Member 2 supplies source read access/lifetime; Member 3 stores verified private bytes and metadata.
+Managed publication needs no external URI grant. Retention is inspection only: deletionAuthorized
+is always false, and no finalized-image deletion/cleanup executor exists. Remote URLs are not downloaded.
+
+Phase 4B.5 provides PersistentScanImagePublication.create(context).publish(managedImage) for
+verified private images. Persist only its confirmed content://<applicationId>.scanimages/v1/<id>
+result as imageUri; ManagedScanImage itself is not a URI. Publish before acceptAnalysis so exact
+payload equality is preserved. Publication is separate from import, pending lease acquisition,
+analysis acceptance and Room commit; it confirms none of those other operations.
+
+The private read-only provider allows same-UID reads without external URI grants and re-verifies
+bytes on each open. Its registry persists exact ID/format/byteCount/SHA-256 metadata across object
+and process recreation. RoomScanImageReferences.create(context, dao) uses the authoritative resolver.
+Unknown/legacy/modified references remain unresolved; corrupt registry reads become Mapping errors.
+A registered image with missing bytes remains mapped for retention, but is unreadable. Never
+interpret registry resolution or zero Room references as deletion permission. No cleanup is enabled.
+See IMAGE_PERSISTENCE.md, Phase 4B.5, for staging preservation, backup/restore and recovery limits.
+
+Phase 4B.6A adds an EXPLICIT backend adapter:
+ManagedScanPersistenceCoordinator.create(context, owner, database), where database is the SAME
+Room database backing the owner's repository. It is not installed into the demo scanner.
+After the existing owner accepts the exact original real submission, call save with
+ManagedScanSave(submission, managedImage, durablePendingLease, optionalExplicitFoodCreationDetails).
+The coordinator never rewrites the URI or accepts a result itself. It calls only the existing
+ViewModel saveScan/createFoodFromScan paths, preserving accepted-analysis validation.
+
+Normal Confirmed requires an acknowledged transaction, a matching authoritative Room scan
+(and new-food record for creation), verified image/URI/lease identity, and a re-read durable lease
+release. ReconciliationRequired is not a save-complete UI event or permission to retry. Cancellation
+has no success acknowledgement. A failed release response can conceal a durable Released state.
+inspect(input) only reads registry, image, lease and Room; it never retries or releases anything.
+Full intended payload/food details are required for exact reconciliation and cannot be reconstructed
+from the lease alone. Missing history after restart is not proof of rollback. There is no global
+writer lock, durable operation ledger or atomic filesystem/Room transaction in Phase 4B.6A.
+
+Phase 4B.6B replaces the local attempted-request set with append-only fresh-lease enrollment and
+exclusive durable attempt reservation. Use ScanImageLeaseManager.create for a NEW request.
+Only requests absent from all retained lease history are newly enrolled. Old Pending/Released
+requests are never retroactively adopted; missing enrollment blocks coordinator saves even if
+Room is empty. An existing reservation or intent always blocks replay across coordinator recreation.
+An intent is proposed-input evidence, not proof of acceptance or commit.
+
+The journal preserves exact request/mode/rescan/event/image/lease/URI metadata plus a versioned
+fingerprint of all original result and explicit food fields. It cannot reconstruct real analysis
+or user input. Reservation must be durably confirmed before calling the unchanged accepted-analysis
+ViewModel save path. Interrupted reservations, corrupt records, contradictory staging and unavailable
+stores fail conservatively without repair, retry, deletion or automatic release.
+
+inspect(originalInput) compares the full fingerprint and current exact Room evidence.
+reconcile(requestId) reads surviving intent, raw Room scan/linked food, Pending/Released lease,
+registration and image verification without fabricating missing input. Missing current rows
+never prove rollback; helpers never authorize retry or cleanup. Guarantees require retained evidence:
+uncoordinated restore, externally removed reservations and arbitrary storage rollback remain gaps.
+See IMAGE_PERSISTENCE.md, Phase 4B.6B, for the complete interruption table and durability limits.
+
+Phase 4B.7 changes tests/documentation only. Existing Before Buying, After Buying creation and
+rescan instrumentation assertions now explicitly compare original request/mode/food association,
+actual event time at Room's millisecond precision and the unchanged published URI. New cases
+combine real private image/lease/identity/attempt storage with accepted ViewModel coordination,
+including rollback, unique requests, release ordering, corrupt evidence, mismatched input and
+production-resolver retention compatibility.
+
+JVM integration uses actual file components with a synthetic decode/repository boundary.
+Instrumentation uses generated PNGs and real isolated Room; APK compilation is reported separately
+from device execution. No camera result, form input, recovery action, schema migration, reminder
+schedule or deletion behavior is added. These tests do not make an uncertain save retryable or
+turn read-only recovery/retention evidence into an execution capability. See IMAGE_PERSISTENCE.md,
+Phase 4B.7, for the exact cases and validation limitations.
+
 Selected produceId is carried to nutrition. Supply a verified NutritionProfile for that ID; otherwise show a pending state.
 The generic nutrition demo is explicitly synthetic. Neither nutrient content nor a serving mass is measured from camera pixels.
 
@@ -91,9 +190,50 @@ Reminder dates are check-in suggestions, never guaranteed expiry dates.
 AppIntegrationActions.onScanRequest receives the current request when the scanner opens or its mode/request changes.
 Member 2 returns ScanSubmission in AppUiData.completedAnalysis. analysisFor accepts it only if the request ID, mode and optional food ID all match.
 Do not assign a UI demo request ID to real results. Root navigation generates a fresh request ID on a new scan or Scan Again while preserving the rescan food ID.
-The prepared coordinator does not invoke camera or inference services; the callback is the adapter boundary.
+The coordinator does not invoke camera or inference services. Phase 2 registers requests with FreshCheckViewModel;
+Member 2 can observe scanRequests and return a real timestamped submission via acceptAnalysis.
+Accepted analysis is distinct from confirmed persistence. The Phase 4A backend accepts explicit food details; connecting a new-food input form and Member 2's real scanner remains pending.
 AppUiData.isLoading/error are displayed in the main scaffold. Adapters should also use ScannerUiState for scanner-specific loading/error presentation.
 A confirmed operation updates snapshots from Member 3; the UI does not fabricate a replacement scan or claim a notification was scheduled.
+
+## Phase 4B.8 integration gate
+
+FreshCheckIntegration.integrationActions currently maps saveScan to owner.saveScan, not to
+ManagedScanPersistenceCoordinator. Do not assume managed leases are coordinated by that callback.
+Members 1/2 must add an explicit adapter carrying the original accepted submission, exact managed
+image and lease, and explicit details only for new After Buying creation. Pass the SAME database
+as the owner's repository and do not execute the generic callback as a second write.
+
+The host registers the original request; import -> fresh production lease/enrollment -> exact URI
+publication -> final immutable submission -> owner acceptance -> coordinator.save is the managed
+handoff. Publish before acceptance. Preserve original request/mode/food target/event and URI;
+rejected or uncertain results must not become fake success or automatic retry.
+
+Only normal Confirmed completes the coordinated live save/release contract. ReconciliationRequired
+can follow an actual Room commit or Released lease; cancellation also has no success acknowledgement.
+Read-only inspect(originalInput) and reconcile(requestId) do not accept analysis, replay a save,
+release ownership or authorize cleanup. Proposed intent is not commit proof; missing history
+is not proof of rollback. A new request must not disguise a potentially committed retry.
+
+Member 1 owns explicit food details, request lifetime/navigation and result/error presentation.
+Member 2 owns real permitted bytes, source orientation/lifetime, genuine analysis and actual time.
+Neither backend hashes nor accepted-analysis validation prove scientific correctness or food safety.
+A new food's re-check date alone is not a reminder time or scheduled notification.
+
+The audit changed documentation only and found no high-confidence production bug requiring a fix.
+Room v1/schema, reminder policy, private provider permissions and backup configuration are unchanged.
+Cross-process lease writers, power loss, arbitrary evidence rollback/mixed restore and safe cleanup
+remain unsupported/unresolved; full original input is not reconstructed from fingerprints.
+
+All requested Gradle tasks passed; a forced JVM rerun reported 344 passed, zero failed/skipped.
+Android APK compilation covers 116 methods, not an executed pass count. Real Room/provider/decoder,
+external-UID denial, OS process death/reboot and notification delivery await authorized device tests.
+See the handoff for exact validation results and severity-ranked blockers.
+
+## Historical Member 2 acquisition and inference checkpoints
+
+The following original checkpoint notes are retained; Step 15 supersedes earlier pending features.
+They do not claim that the combined managed persistence bridge exists.
 
 ## Member 2 Task 13.2 — temporary CameraX capture
 
@@ -333,3 +473,225 @@ Gallery JPEG fixtures through preprocessing and the bundled model, preserving or
 and obtaining identical scores. Synthetic fixtures establish execution, not accuracy or phone parity.
 A stalled lint daemon recovered with a fresh-process build; no dependency/configuration change
 or disabled lint check was used. Full physical-device/lifecycle verification remains pending.
+
+## Phase 5B.1 — Combined branches, managed bridge still pending
+
+The integration/camera-backend-phase5b baseline is clean origin/dev 048e312, already containing
+Member 2 81e0582. A non-committing merge incorporates Member 3 4a45863 once. AGENTS.md's
+Member 1 / feature/ui-navigation restriction is historical; the explicit integration task
+authorizes this branch. AGENTS.md itself is unchanged.
+
+The five conflict files are AndroidManifest.xml, gradle/libs.versions.toml, ScanMode.kt,
+ScannerFlow.kt and this document. app/build.gradle.kts and AnalysisResultScreen.kt merged
+automatically and were reviewed. CameraX/LiteRT/EXIF and Room/KSP/WorkManager dependencies,
+schema export, custom FreshCheckTestRunner, all camera/notification permissions, optional camera
+features, FreshCheckApplication, private image provider and private reminder receiver are retained.
+No model, interpretation, Room v1 schema, backup rule or reminder behavior is changed.
+
+ScannerFlow preserves the full original providedSubmission when requestId/mode/rescanFoodId
+and any separately displayed result agree. A bare result is display-only; it never fabricates
+a real ScanSubmission or scannedAt. Missing original event time cannot cross the save callback.
+Matching is compatibility selection, not FreshCheckViewModel.acceptAnalysis or Room confirmation.
+Request-scoped completion protection and current request/mode checks prevent stale callbacks
+from confirming another scan. Before Buying history/rescan Save labels coexist with raw-output
+diagnostics, Unknown/Uncertain abstention and explicitly invoked demo results.
+
+Local Camera/Gallery inference Save remains explicitly "Managed image persistence integration
+pending. Nothing saved." It does not call the old save callback, import, acquire/release a lease,
+publish, accept, reserve an attempt or write Room. Existing Member 2 reader/discard lifetimes
+are unchanged. No backend import is started, so this phase introduces no overlapping import
+reader that could race temporary disposal. Phase 5B.2 must add a controlled ownership transfer
+or reader guard BEFORE it starts importing; borrowing currentImage() without protecting its
+lifetime is not sufficient. There is no complete managed Camera/AI -> Room bridge in this phase.
+
+The required next sequence remains owned original -> InternalScanImageStore.importImage ->
+verified original/managed format-size-hash agreement -> production lease acquisition/enrollment ->
+URI publication -> final exact submission -> owner acceptance -> coordinator save ->
+acknowledged exact Room confirmation -> normal durable lease release. Never invoke the old callback
+as a second write. Cancellation/uncertain commit means read-only inspection, not save replay or
+automatic recovery release. Member 1's explicit details are still required for new After Buying food.
+
+Known display gap: AndroidImagePreparation applies EXIF rotation/reflection to prepared pixels,
+but ProduceImage uses BitmapFactory without EXIF transformation. History can display the original
+bytes differently. This phase deliberately does NOT implement an orientation fix or re-encode
+stored originals. Phase 5B.2 needs a reviewed display policy and generated orientation tests.
+
+The historical Member 2 emulator results above and Member 3 JVM/compilation results above are
+separate branch evidence, not a combined on-device pass. This phase starts no emulator/device tests.
+New compatibility JVM and compile-ready UI assertions cover timestamp/identity transport,
+display-only legacy results, local Save blocking and stale completion protection.
+Combined validation on December 1, 2026:
+
+- :app:assembleDebug — passed.
+- :app:testDebugUnitTest — 515 passed, zero failed and zero skipped. The generated report
+  includes all eight new ScannerSubmissionCompatibilityTest cases (eight passed).
+- :app:assembleDebugAndroidTest — passed compilation/packaging. There are 194 Android test
+  methods, including six new ScannerProvidedSubmissionUiTest cases and one new Before Buying
+  local-save-blocking case in ScannerAnalysisUiTest. The existing rescan test now targets
+  the preserved "Save rescan" label. No Android test was executed and no emulator was started.
+- :app:lintDebug — zero errors, 37 warnings and three notes. No lint finding targets the
+  new submission compatibility helper or ScannerFlow edits.
+- The combined Gradle tool response timed out at 300 seconds; the daemon log independently
+  records BUILD SUCCESSFUL in 5m 9s, 85 tasks executed, followed by return to idle. JVM HTML
+  and lint SARIF reports were inspected. This was a tool response timeout, not a test failure.
+- git diff --check — passed for working changes. New untracked test sources were separately
+  checked for whitespace/conflict markers.
+- git diff --cached --check — reports three PRE-EXISTING trailing-space lines in imported
+  docs/REMINDER_NOTIFICATIONS.md at 277, 299 and 321. They are space-only context lines in
+  its historical fenced unified-diff example, unchanged from Member 3 4a45863. They are
+  preserved, not hidden through configuration or staged unrelated formatting changes.
+
+No new test failure was observed in executed JVM verification. The previously documented
+InventoryFlowTest Avocado-selector failure is an Android runtime issue; it was not executed
+or changed by this phase. Compilation does not establish that this or other device cases pass.
+
+Final review state: integration/camera-backend-phase5b, HEAD 048e312, MERGE_HEAD 4a45863.
+All five reviewed conflicts are resolved; the merge is staged but uncommitted. Only those five
+conflict files were explicitly git-added. The merge automatically staged the other incoming
+files. Under the instruction limiting additional staging to conflict resolutions, the modified
+ScannerAnalysisUiTest and the two new regression test files remain unstaged/untracked for manual
+review. Do not omit them when manually preparing the eventual commit.
+
+### Exact Phase 5B.1 change inventory
+
+Relative to pre-merge HEAD/origin/dev 048e312, the merge index contains 116 paths
+(97 added and 19 modified). A/M below are Git index statuses; this includes preserved,
+unchanged incoming Member 3 implementations as well as the reviewed combinations. No file
+is deleted. The following full list is provided for manual review:
+
+```text
+M	app/build.gradle.kts
+A	app/schemas/com.freshcheck.app.data.local.database.FreshCheckDatabase/1.json
+A	app/src/androidTest/java/com/freshcheck/app/FreshCheckTestRunner.kt
+A	app/src/androidTest/java/com/freshcheck/app/data/FoodCreationDatabaseTest.kt
+A	app/src/androidTest/java/com/freshcheck/app/data/FreshCheckDatabaseTest.kt
+A	app/src/androidTest/java/com/freshcheck/app/data/image/InternalScanImageStoreAndroidTest.kt
+A	app/src/androidTest/java/com/freshcheck/app/data/image/ManagedScanImagePublicationAndroidTest.kt
+A	app/src/androidTest/java/com/freshcheck/app/data/image/ManagedScanPersistenceAndroidTest.kt
+A	app/src/androidTest/java/com/freshcheck/app/data/image/RoomScanImageReferencesAndroidTest.kt
+A	app/src/androidTest/java/com/freshcheck/app/data/image/ScanImageLeaseManagerAndroidTest.kt
+A	app/src/androidTest/java/com/freshcheck/app/data/image/ScanImageRetentionAndroidTest.kt
+A	app/src/androidTest/java/com/freshcheck/app/reminders/ReminderAndroidTest.kt
+M	app/src/main/AndroidManifest.xml
+A	app/src/main/java/com/freshcheck/app/FreshCheckApplication.kt
+M	app/src/main/java/com/freshcheck/app/MainActivity.kt
+A	app/src/main/java/com/freshcheck/app/data/image/AndroidScanImageAccess.kt
+A	app/src/main/java/com/freshcheck/app/data/image/DurableScanAttemptJournal.kt
+A	app/src/main/java/com/freshcheck/app/data/image/InternalScanImageRecoverySource.kt
+A	app/src/main/java/com/freshcheck/app/data/image/InternalScanImageStore.kt
+A	app/src/main/java/com/freshcheck/app/data/image/ManagedScanImageProvider.kt
+A	app/src/main/java/com/freshcheck/app/data/image/ManagedScanPersistenceCoordinator.kt
+A	app/src/main/java/com/freshcheck/app/data/image/PersistentScanImagePublication.kt
+A	app/src/main/java/com/freshcheck/app/data/image/RoomScanCommitInspector.kt
+A	app/src/main/java/com/freshcheck/app/data/image/RoomScanImageReferences.kt
+A	app/src/main/java/com/freshcheck/app/data/image/ScanAttemptEvidence.kt
+A	app/src/main/java/com/freshcheck/app/data/image/ScanImageContent.kt
+A	app/src/main/java/com/freshcheck/app/data/image/ScanImageCoordinationBoundary.kt
+A	app/src/main/java/com/freshcheck/app/data/image/ScanImageIdentityRegistry.kt
+A	app/src/main/java/com/freshcheck/app/data/image/ScanImageLeaseCodec.kt
+A	app/src/main/java/com/freshcheck/app/data/image/ScanImageLeaseJournal.kt
+A	app/src/main/java/com/freshcheck/app/data/image/ScanImageLeaseManager.kt
+A	app/src/main/java/com/freshcheck/app/data/image/ScanImagePersistence.kt
+A	app/src/main/java/com/freshcheck/app/data/image/ScanImageReferences.kt
+A	app/src/main/java/com/freshcheck/app/data/image/ScanImageRetention.kt
+A	app/src/main/java/com/freshcheck/app/data/image/ScanImageRetentionCoordinator.kt
+A	app/src/main/java/com/freshcheck/app/data/image/ScanImageStore.kt
+A	app/src/main/java/com/freshcheck/app/data/local/converter/DatabaseConverters.kt
+A	app/src/main/java/com/freshcheck/app/data/local/dao/FoodItemDao.kt
+A	app/src/main/java/com/freshcheck/app/data/local/dao/FoodOutcomeDao.kt
+A	app/src/main/java/com/freshcheck/app/data/local/dao/ReminderDao.kt
+A	app/src/main/java/com/freshcheck/app/data/local/dao/ScanRecordDao.kt
+A	app/src/main/java/com/freshcheck/app/data/local/database/FreshCheckDatabase.kt
+A	app/src/main/java/com/freshcheck/app/data/local/entity/FoodItemEntity.kt
+A	app/src/main/java/com/freshcheck/app/data/local/entity/FoodOutcomeEntity.kt
+A	app/src/main/java/com/freshcheck/app/data/local/entity/FoodWithScans.kt
+A	app/src/main/java/com/freshcheck/app/data/local/entity/ReminderEntity.kt
+A	app/src/main/java/com/freshcheck/app/data/local/entity/ScanRecordEntity.kt
+A	app/src/main/java/com/freshcheck/app/data/mapper/FoodCreationMapper.kt
+A	app/src/main/java/com/freshcheck/app/data/mapper/PersistenceMappers.kt
+A	app/src/main/java/com/freshcheck/app/data/repository/DatabaseResult.kt
+A	app/src/main/java/com/freshcheck/app/data/repository/FoodCreation.kt
+A	app/src/main/java/com/freshcheck/app/data/repository/FreshCheckRepository.kt
+A	app/src/main/java/com/freshcheck/app/data/repository/RoomFreshCheckRepository.kt
+A	app/src/main/java/com/freshcheck/app/integration/FreshCheckIntegration.kt
+A	app/src/main/java/com/freshcheck/app/integration/FreshCheckRoute.kt
+A	app/src/main/java/com/freshcheck/app/integration/FreshCheckViewModel.kt
+A	app/src/main/java/com/freshcheck/app/integration/FreshCheckViewModelFactory.kt
+A	app/src/main/java/com/freshcheck/app/integration/UiCompletionGate.kt
+M	app/src/main/java/com/freshcheck/app/navigation/FreshCheckApp.kt
+M	app/src/main/java/com/freshcheck/app/navigation/IntegrationContracts.kt
+A	app/src/main/java/com/freshcheck/app/reminders/AndroidReminderNotifications.kt
+A	app/src/main/java/com/freshcheck/app/reminders/FoodReminderWorker.kt
+A	app/src/main/java/com/freshcheck/app/reminders/ReminderCoordinator.kt
+A	app/src/main/java/com/freshcheck/app/reminders/ReminderDelivery.kt
+A	app/src/main/java/com/freshcheck/app/reminders/ReminderGraph.kt
+A	app/src/main/java/com/freshcheck/app/reminders/ReminderModels.kt
+A	app/src/main/java/com/freshcheck/app/reminders/ReminderNotificationIntent.kt
+A	app/src/main/java/com/freshcheck/app/reminders/ReminderPorts.kt
+A	app/src/main/java/com/freshcheck/app/reminders/ReminderPreferencesStore.kt
+A	app/src/main/java/com/freshcheck/app/reminders/ReminderReconcileWorker.kt
+A	app/src/main/java/com/freshcheck/app/reminders/ReminderSystemReceiver.kt
+A	app/src/main/java/com/freshcheck/app/reminders/RoomReminderStore.kt
+A	app/src/main/java/com/freshcheck/app/reminders/WorkManagerReminderScheduler.kt
+M	app/src/main/java/com/freshcheck/app/ui/history/HistoryFlow.kt
+M	app/src/main/java/com/freshcheck/app/ui/myfood/EditFoodItemScreen.kt
+M	app/src/main/java/com/freshcheck/app/ui/myfood/FoodDetailsScreen.kt
+M	app/src/main/java/com/freshcheck/app/ui/myfood/MyFoodFlow.kt
+M	app/src/main/java/com/freshcheck/app/ui/myfood/MyFoodScreen.kt
+M	app/src/main/java/com/freshcheck/app/ui/myfood/MyFoodUiState.kt
+M	app/src/main/java/com/freshcheck/app/ui/profile/ProfileScreen.kt
+A	app/src/main/java/com/freshcheck/app/ui/reminders/ReminderScreen.kt
+A	app/src/main/java/com/freshcheck/app/ui/reminders/ReminderSettingsPanel.kt
+M	app/src/main/java/com/freshcheck/app/ui/result/AnalysisResultScreen.kt
+M	app/src/main/java/com/freshcheck/app/ui/scan/ScanMode.kt
+M	app/src/main/java/com/freshcheck/app/ui/scan/ScannerFlow.kt
+M	app/src/main/java/com/freshcheck/app/ui/settings/SettingsScreen.kt
+A	app/src/main/res/drawable/ic_recheck_notification.xml
+A	app/src/test/java/com/freshcheck/app/data/FoodCreationMapperTest.kt
+A	app/src/test/java/com/freshcheck/app/data/PersistenceMappersTest.kt
+A	app/src/test/java/com/freshcheck/app/data/image/DurableScanAttemptJournalTest.kt
+A	app/src/test/java/com/freshcheck/app/data/image/InternalScanImageRecoverySourceTest.kt
+A	app/src/test/java/com/freshcheck/app/data/image/InternalScanImageStoreTest.kt
+A	app/src/test/java/com/freshcheck/app/data/image/ManagedImageFilesIntegrationTest.kt
+A	app/src/test/java/com/freshcheck/app/data/image/ManagedScanAcceptedAnalysisTest.kt
+A	app/src/test/java/com/freshcheck/app/data/image/ManagedScanPersistenceCoordinatorTest.kt
+A	app/src/test/java/com/freshcheck/app/data/image/ManagedScanRestartTest.kt
+A	app/src/test/java/com/freshcheck/app/data/image/PersistentScanImagePublicationTest.kt
+A	app/src/test/java/com/freshcheck/app/data/image/RoomScanCommitInspectorTest.kt
+A	app/src/test/java/com/freshcheck/app/data/image/RoomScanImageReferencesTest.kt
+A	app/src/test/java/com/freshcheck/app/data/image/ScanAttemptLeaseEnrollmentTest.kt
+A	app/src/test/java/com/freshcheck/app/data/image/ScanCoordinationFakes.kt
+A	app/src/test/java/com/freshcheck/app/data/image/ScanImageLeaseManagerTest.kt
+A	app/src/test/java/com/freshcheck/app/data/image/ScanImageRetentionCoordinatorTest.kt
+A	app/src/test/java/com/freshcheck/app/integration/FakeFreshCheckRepository.kt
+A	app/src/test/java/com/freshcheck/app/integration/FoodCreationViewModelTest.kt
+A	app/src/test/java/com/freshcheck/app/integration/FreshCheckViewModelTest.kt
+A	app/src/test/java/com/freshcheck/app/reminders/ReminderFakes.kt
+A	app/src/test/java/com/freshcheck/app/reminders/ReminderPolicyTest.kt
+M	build.gradle.kts
+A	docs/DATABASE_FOUNDATION.md
+A	docs/DATABASE_UI_INTEGRATION.md
+A	docs/IMAGE_PERSISTENCE.md
+M	docs/INTEGRATION_CONTRACTS.md
+A	docs/MEMBER3_BACKEND_HANDOFF.md
+A	docs/REMINDER_NOTIFICATIONS.md
+M	gradle/libs.versions.toml
+```
+
+Additional compatibility-test changes deliberately outside the index:
+
+```text
+M  app/src/androidTest/java/com/freshcheck/app/ScannerAnalysisUiTest.kt
+?? app/src/androidTest/java/com/freshcheck/app/ScannerProvidedSubmissionUiTest.kt
+?? app/src/test/java/com/freshcheck/app/ScannerSubmissionCompatibilityTest.kt
+```
+
+The backend data/schema/reminder sources match MERGE_HEAD; model assets, AI/preparation code,
+backup XML and AGENTS.md match the pre-merge HEAD. Source feature branches, origin/dev and main
+were not changed. No commit, push, rebase, branch switch, recovery replay or cleanup was performed.
+
+Phase 5B.2 starts with an ownership-protected image/result bridge, final URI publication BEFORE
+owner acceptance, and exactly one ManagedScanPersistenceCoordinator.save call for persistence.
+It must preserve complete original input for read-only uncertainty inspection, keep pending
+ownership on cancellation/uncertain outcomes, and obtain Member 1's explicit creation details.
+EXIF/history display and real-device validation remain explicit open work.

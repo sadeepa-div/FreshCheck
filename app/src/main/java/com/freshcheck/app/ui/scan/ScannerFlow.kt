@@ -13,6 +13,7 @@ import com.freshcheck.app.ui.result.*
 import com.freshcheck.app.ui.theme.FreshCheckTheme
 import kotlinx.coroutines.delay
 import com.freshcheck.app.navigation.UiOperationResult
+import com.freshcheck.app.integration.rememberUiCompletionGate
 
 /**
  * Real acquisition and explicit model analysis, with a separately labelled demo.
@@ -25,7 +26,8 @@ fun ScannerFlow(modeLabel: String, onMode: (String) -> Unit, onClose: () -> Unit
     providedResult: AnalysisResult? = null,
     onNutritionForProduce: (String?) -> Unit = { onNutrition() },
     onNewRequest: () -> Unit = {},
-    onSubmit: (ScanSubmission, (UiOperationResult) -> Unit) -> Unit = { _, done -> done(UiOperationResult.Failed("Scan persistence integration pending. Nothing saved.")) }) {
+    onSubmit: (ScanSubmission, (UiOperationResult) -> Unit) -> Unit = { _, done -> done(UiOperationResult.Failed("Scan persistence integration pending. Nothing saved.")) },
+    providedSubmission: ScanSubmission? = null) {
     val mode = ScanMode.entries.firstOrNull { it.label == modeLabel } ?: ScanMode.BeforeBuying
     val cameraUi = LocalScannerCameraUi.current
     val cameraPermission = cameraUi.permission()
@@ -35,7 +37,11 @@ fun ScannerFlow(modeLabel: String, onMode: (String) -> Unit, onClose: () -> Unit
     var previewRetryKey by remember { mutableIntStateOf(0) }
     var captureState by remember(request) { mutableStateOf(CameraCaptureState()) }
     var captureControl by remember { mutableStateOf<CameraCaptureControl?>(null) }
-    val scannerActive = scannerPreviewActive(stage, providedResult != null, leaving)
+    val externalSubmission = providedScanFor(request, mode, providedResult, providedSubmission)
+    val externalResult = externalSubmission?.result ?: providedResult
+    val currentRequest by rememberUpdatedState(request)
+    val currentMode by rememberUpdatedState(mode)
+    val scannerActive = scannerPreviewActive(stage, externalResult != null, leaving)
     val images = rememberScannerImages(request, scannerActive)
     val analysis = images.analysisState
     val localSubmission = analysis.completed?.takeIf { it.request == request }
@@ -54,15 +60,21 @@ fun ScannerFlow(modeLabel: String, onMode: (String) -> Unit, onClose: () -> Unit
         captureControl?.cancel(); leaving = true; onClose()
     }
     var conditionName by rememberSaveable { mutableStateOf(FreshnessCondition.Fresh.name) }
-    var message by rememberSaveable { mutableStateOf<String?>(null) }
+    var message by rememberSaveable(request) { mutableStateOf<String?>(null) }
     val condition = FreshnessCondition.valueOf(conditionName)
-    // A demo is constructed only for the explicitly requested demo result stage.
-    val submission = localSubmission ?: providedResult?.let { ScanSubmission(request, it) }
-        ?: if (stage == "result") ScanSubmission(request.copy(mode = mode), DemoResults.create(condition)) else null
-    val displayed = submission?.let { ScannerDisplayedResult(it,
-        if (localSubmission != null) analysis.prediction?.let(::predictionDetails) else null,
-        localSubmission != null) }
-    var saving by remember { mutableStateOf(false) }
+    // Only the complete original supplied submission can cross the legacy callback boundary.
+    // A bare result is display-only; never invent a real timestamp or reconstruct its request.
+    val submission = localSubmission ?: externalSubmission
+    val displayed = when {
+        submission != null -> ScannerDisplayedResult(submission.result, submission.request, submission,
+            if (localSubmission != null) analysis.prediction?.let(::predictionDetails) else null,
+            localSubmission != null)
+        externalResult != null -> ScannerDisplayedResult(externalResult, request)
+        stage == "result" -> ScannerDisplayedResult(DemoResults.create(condition), request)
+        else -> null
+    }
+    val completions = key(request) { rememberUiCompletionGate() }
+    var saving by remember(request) { mutableStateOf(false) }
     // Cancellation on exit prevents stale completion after closing; rotation safely restarts demo preparation.
     LaunchedEffect(stage) {
         if (stage == "loading") { delay(1400); stage = "result" }
@@ -78,28 +90,34 @@ fun ScannerFlow(modeLabel: String, onMode: (String) -> Unit, onClose: () -> Unit
     }
     AnimatedContent(displayed, label = "Scanner result") { shown ->
         if (shown != null) Box(Modifier.fillMaxSize().safeDrawingPadding()) {
-            val result = shown.submission.result
+            val result = shown.result
             val shownSubmission = shown.submission
-            AnalysisResultScreen(result, shownSubmission.request.mode, ResultActions(
+            AnalysisResultScreen(result, shown.request.mode, ResultActions(
                 onScanAgain = { images.analysis.reset(); previewState = CameraPreviewState.Inactive; stage = "scanner"; onNewRequest() },
                 onHome = { images.analysis.update(request, false); onHome() },
                 onSave = {
-                    if (result.isDemo) message = "Inventory integration pending. This sample has not been saved."
+                    if (shown.request != currentRequest || shown.request.mode != currentMode)
+                        message = "This scan request is stale. Nothing saved."
+                    else if (result.isDemo) message = "Inventory integration pending. This sample has not been saved."
                     else if (shown.local) message = "Managed image persistence integration pending. Nothing saved."
+                    else if (shownSubmission?.scannedAt == null)
+                        message = "The complete original timestamped submission is required. Nothing saved."
                     else if (!saving) {
                         saving = true
-                        onSubmit(shownSubmission) { outcome ->
-                            saving = false
-                            message = when (outcome) {
-                                UiOperationResult.Confirmed -> "Repository confirmed scan persistence."
-                                is UiOperationResult.Failed -> outcome.message
+                        onSubmit(shownSubmission, completions.once { outcome ->
+                            if (currentRequest == shownSubmission.request && currentMode == shownSubmission.request.mode) {
+                                saving = false
+                                message = when (outcome) {
+                                    UiOperationResult.Confirmed -> "Repository confirmed scan persistence."
+                                    is UiOperationResult.Failed -> outcome.message
+                                }
                             }
-                        }
+                        })
                     }
                 },
                 onNutrition = { onNutritionForProduce(result.produceId) },
                 onReminder = { message = "Reminder integration pending. No reminder has been scheduled." }
-            ), rescanFoodId = shownSubmission.rescanFoodId,
+            ), rescanFoodId = shown.request.rescanFoodId,
                 modelOutput = shown.details,
                 image = { uri ->
                     if (shown.local) Box(Modifier.fillMaxWidth().height(190.dp)) { images.analysisPreview.invoke(this) }
@@ -160,7 +178,13 @@ fun ScannerFlow(modeLabel: String, onMode: (String) -> Unit, onClose: () -> Unit
     }
 }
 
-private data class ScannerDisplayedResult(val submission: ScanSubmission, val details: String?, val local: Boolean)
+private data class ScannerDisplayedResult(
+    val result: AnalysisResult,
+    val request: ScanRequest,
+    val submission: ScanSubmission? = null,
+    val details: String? = null,
+    val local: Boolean = false
+)
 
 /** Internal UI boundary for deterministic Compose tests; production always delegates camera ownership. */
 internal interface ScannerCameraUi {
