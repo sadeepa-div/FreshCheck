@@ -8,24 +8,35 @@ enum class ScanMode(val label: String, val explanation: String) {
 /**
  * Member 2 owns camera lifecycle, permissions, image selection and inference.
  * Supply state and event callbacks to ScanScreen; render the actual preview in its preview slot.
- * Keep cameraReady false until a real controller is bound. Loading and errors are explicit.
+ * cameraReady describes visible preview streaming only, never photo capture readiness.
  */
 data class ScannerUiState(
     val cameraReady: Boolean = false,
     val isAnalyzing: Boolean = false,
     val error: String? = null,
     val selectedImageLabel: String? = null,
-    val result: AnalysisResult? = null
+    val result: AnalysisResult? = null,
+    val previewState: CameraPreviewState = CameraPreviewState.Inactive,
+    val capture: CameraCaptureState = CameraCaptureState(),
+    val imagePreparation: ImagePreparationState = ImagePreparationState(),
+    val analysisBusy: Boolean = false
 )
 data class ScannerActions(
     val onCapture: () -> Unit,
     val onSelectImage: () -> Unit,
-    val onClose: () -> Unit
+    val onClose: () -> Unit,
+    val onRetryPreview: () -> Unit = {},
+    val onCancelCapture: () -> Unit = {},
+    val onDiscardCapture: () -> Unit = {},
+    val onCancelPreparation: () -> Unit = {},
+    val onAnalyze: () -> Unit = {},
+    val onCancelAnalysis: () -> Unit = {}
 )
 
 /** Request identity belongs to the coordinator. Member 2 must echo it in completed work. */
 data class ScanRequest(val requestId: String, val mode: ScanMode, val rescanFoodId: String? = null)
-data class ScanSubmission(val request: ScanRequest, val result: AnalysisResult) {
+data class ScanSubmission(val request: ScanRequest, val result: AnalysisResult,
+    val scannedAt: java.time.Instant? = null) {
     val rescanFoodId get() = request.rescanFoodId
 }
 
