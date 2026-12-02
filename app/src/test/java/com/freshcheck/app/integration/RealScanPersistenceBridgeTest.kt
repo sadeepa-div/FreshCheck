@@ -233,6 +233,22 @@ class RealScanPersistenceBridgeTest {
             assertEquals(ScannerSavePhase.Failed, state(b).phase)
         }
     }
+    @Test fun importFailureRetainsTypedErrorWithoutPromisingDiscardedSourceOrAllowingReplay() = runTest {
+        val p = Ports()
+        p.importResult = ScanImageResult.Failure(ScanImageError.StorageFailure, "Image operation failed.")
+        val b = bridge(this, StandardTestDispatcher(testScheduler), p)
+        b.save(p.original, p::reader); runCurrent()
+        assertEquals(ScanImageError.StorageFailure, state(b).imageError)
+        assertTrue(state(b).message.contains("temporary source may no longer be available"))
+        assertFalse(state(b).message.contains("evidence retained"))
+        p.readers.discard().join()
+        assertEquals(1, p.releases)
+        b.save(p.original, p::reader); runCurrent()
+        assertEquals(1, p.calls.count { it == "import" })
+        assertNull(p.saved)
+        assertFalse(p.calls.contains("acquire"))
+    }
+
     @Test fun missingInvalidBytesImportFailureOrWarningNeverReachRoom() = runTest {
         listOf(ScanImageResult.Failure(ScanImageError.UnreadableSource, "Synthetic missing source"),
             ScanImageResult.Success(Ports().image, setOf(ScanImageWarning.TemporaryCleanupPending))).forEach { failure ->

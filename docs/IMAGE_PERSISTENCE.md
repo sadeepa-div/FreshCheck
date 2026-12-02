@@ -1,4 +1,58 @@
-# Image persistence — through Phase 5B.2
+# Image persistence — through Phase 5C.1
+
+## Phase 5C.1 — Android-compatible immutable publication
+
+API 37 with SELinux enforcing denied Files.createLink on an import staging file. The old image,
+identity and attempt publishers all required that operation. ScanFilePublication now replaces
+those three sites without changing image paths, record encodings, request identity, Room v1,
+provider/lease ownership, exclusive attempt reservation or acknowledged commit/release rules.
+
+The permanent application-files child .scan-file-publication.lock is coordination metadata, not
+an image catalogue, journal or ownership record. Never remove/replace it, including after a crash.
+All three immutable publishers acquire the same canonical-path JVM lock followed by an exclusive
+OS FileChannel lock. Destination absence is checked with NOFOLLOW_LINKS attributes (only
+NoSuchFileException means absent), then Files.move(ATOMIC_MOVE) runs BEFORE either lock releases.
+There is no copy-to-final, replace, non-atomic move, unsupported-operation or lock-failure fallback.
+Atomic move alone can replace an existing target; it is not itself a no-clobber primitive.
+
+Every production writer to these reserved namespaces must join this protocol. Across participating
+instances/processes the locked check and rename cannot race, so a final name is absent or contains
+the complete, already-synced file and existing destinations are never replaced. UUID collision
+retries remain bounded. The lock is advisory: malicious same-UID code, external mutation/rollback,
+or a legacy binary bypassing this protocol are outside this boundary. Do not run mixed-version
+writers against the same namespaces. This is NOT cross-process support for the separate lease
+snapshot journal, shared cleanup exclusion, or a filesystem/Room transaction.
+
+Images move the operation-owned synced import part directly; the borrowed original is untouched.
+Identity/attempt metadata must retain staging evidence, so a bounded sibling copy is written and
+synced, then moved under the same protocol. Original parts are never swept. Interrupted copies
+also remain parts. Attempt inspection validates every retained part against committed record bytes
+with bounded reads, rather than requiring inode identity. Legacy hard-link aliases still compare
+equal. ANY different, partial, oversized, unsafe or unreadable part blocks use; equal staging never
+authorizes a second claim. Record/checksum versions and atomic attempt-directory creation are unchanged.
+
+Death before rename leaves staging (and any attempt reservation); after rename it can leave a
+complete unacknowledged final file/record. OS locks are released on process exit; the lock inode
+remains. Inspection is read-only, incomplete/recorded attempts block replay, and no recovery
+executor, pruning, lease release or Room success is invented. File sync plus atomic visibility
+covers ordinary process interruption with retained storage, not arbitrary power loss: parent
+directories are not fsynced. Backup rollback/mixed generations and growing evidence remain limits.
+
+Debuggable builds log original storage exceptions and cause chains under FreshCheckStorage;
+release builds do not. User messages remain static and typed ScanImageError values are retained.
+The bridge stores the typed image error and warns that the temporary source may no longer exist,
+instead of promising retained source bytes after reader/owner disposal.
+
+The existing test-only Espresso dependency is updated from 3.5.1 to 3.7.0 because its older input
+injection used InputManager.getInstance, removed on API 37. Two existing expression-bodied JUnit
+methods now explicitly return Unit so the native runner can execute their suites. No runtime
+dependency, test skip or API-level suppression is added.
+
+Validation and isolated-device boundaries are recorded in [Phase 5C.1 validation](PHASE_5C1_VALIDATION.md).
+The older phase sections below describe their historical implementation/validation where superseded.
+Official API constraints: [Files.move](https://developer.android.com/reference/java/nio/file/Files#move(java.nio.file.Path,%20java.nio.file.Path,%20java.nio.file.CopyOption...))
+and [FileLock](https://developer.android.com/reference/java/nio/channels/FileLock).
+
 
 ## Current scanner bridge and ownership contract
 
@@ -143,14 +197,13 @@ real gallery permission persistence. See Phase 4B.5 for exact publication and re
 4. Flush/sync and close output, and close the borrowed input.
 5. Check the encoded container and validate it with Android's decoder.
 6. Publish a new directory entry only for the completed bytes, never replacing an existing file.
-7. Unlink the temporary name. Return the reference, or an explicit failure/warning.
+7. Clean up any remaining operation-owned temporary name (successful move already consumed it).
+   Return the reference, or an explicit failure/warning.
 
-Finalization uses Files.createLink inside the same directory, followed by unlinking the temporary
-name. This prevents overwriting on a collision and avoids exposing an incomplete destination.
-The link is a hard link, not a symbolic link. Existing names cause bounded retries with a fresh
-UUID; no existing image is replaced. Filesystems that do not support this optional operation
-return StorageFailure; there is no unsafe copy/replace fallback. Actual supported-device behavior
-still requires instrumentation. File sync is not a promise of survival through every power failure.
+Phase 5C.1 finalization uses the locked atomic-move protocol above. The operation-owned import
+part is consumed by publication; final bytes are immutable. Existing names cause bounded fresh-UUID
+retries without replacement. Unsupported atomic move or locking returns an explicit failure,
+without an unsafe copy/replace fallback. File sync is not a guarantee against every power failure.
 
 ## Limits and supported formats
 
@@ -804,10 +857,10 @@ metadata, followed by a SHA-256 checksum. Reads are bounded to 2048 bytes, rejec
 invalid metadata, mismatched URI/ID/authority and unsupported versions. The checksum detects
 accidental corruption; it is not authentication against malicious code already running as the app.
 
-Registration writes a unique .register-*.part, syncs and closes it, then atomically creates the
-committed record using a no-replace hard link. Duplicate exact publications reuse the original URI
-without writing. Conflicting metadata for an existing ID is rejected and never overwrites its record.
-Competing writers use no-replace publication; a losing writer accepts only an exact existing match.
+Registration writes a unique .register-*.part, syncs and closes it, then publishes a bounded synced
+sibling copy using the Phase 5C.1 locked atomic-move protocol. The original stage remains.
+Duplicate exact publications reuse the original URI without writing. Conflicting metadata for an
+existing ID is rejected without overwrite; a losing writer accepts only an exact existing match.
 
 All staging metadata is intentionally preserved, including successful and interrupted attempts.
 This phase deletes no registry record or staging file. Staging is never parsed as a registration,
@@ -818,8 +871,8 @@ discarding the image or releasing its lease. Staging/record growth needs a later
 
 The root and selected child paths reject symlinks and canonical escapes; only an explicit
 NoSuchFileException means absent. Unreadable storage is not an empty registry. Publication
-serialization is process-local, not a shared cleanup lock. Unsupported hard links fail
-without a copy/overwrite fallback. File sync plus atomic publication covers ordinary process
+serialization additionally uses the Phase 5C.1 OS publication lock, not a shared cleanup lock.
+Unsupported locking/atomic move fails without an unsafe fallback. File sync plus publication covers ordinary process
 termination, not every sudden power failure or storage/backup inconsistency.
 
 ### Private provider and renderer compatibility
@@ -1090,9 +1143,10 @@ Only the fingerprint and identity descriptor are retained: real analysis, guidan
 details cannot be reconstructed from this evidence. A future input-format change needs an explicit
 codec version decision, not silent reinterpretation.
 
-Publishing writes a fresh bounded part, syncs/closes it, and hard-links a complete record without
-replacement. All parts remain, including successful aliases. If a committed record exists, surviving
-parts must alias it; contradictory/unpublished staging blocks use. Unknown files, unsafe paths,
+Publishing writes a fresh bounded part, syncs/closes it, then uses the Phase 5C.1 retained-copy
+publication protocol. All original parts remain. If a committed record exists, every surviving
+part must contain exactly its bytes (legacy hard-link aliases also pass); contradictory,
+partial or unreadable staging blocks use. Unknown files, unsafe paths,
 symlinks, malformed/truncated/oversized records, unsupported versions, contradictory identity or
 invalid checksums fail closed. Missing enrolled/attempt records are Incomplete, not empty success.
 No record, reservation, staging file or existing evidence is overwritten, deleted or repaired.

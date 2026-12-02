@@ -1,6 +1,5 @@
 package com.freshcheck.app.ui.components
-import android.graphics.BitmapFactory
-import android.net.Uri
+import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.*
@@ -11,6 +10,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 /** Local images only. Decode off main thread and downsample; failures keep the labelled illustration.
@@ -18,20 +19,14 @@ import kotlinx.coroutines.withContext
  */
 @Composable
 fun ProduceImage(uri: String?, description: String, modifier: Modifier = Modifier) {
-    val context = LocalContext.current
-    val bitmap by produceState<android.graphics.Bitmap?>(null, uri) {
-        value = null
-        value = withContext(Dispatchers.IO) {
-            runCatching {
-                val parsed = uri?.let(Uri::parse) ?: return@runCatching null
-                if (parsed.scheme !in setOf("content", "file")) return@runCatching null
-                val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                context.contentResolver.openInputStream(parsed)?.use { BitmapFactory.decodeStream(it, null, options) }
-                var sample = 1
-                while (options.outWidth / sample > 1024 || options.outHeight / sample > 1024) sample *= 2
-                options.inJustDecodeBounds = false; options.inSampleSize = sample
-                context.contentResolver.openInputStream(parsed)?.use { BitmapFactory.decodeStream(it, null, options) }
-            }.getOrNull()
+    val resolver = LocalContext.current.contentResolver
+    // New URI/resolver starts with an empty state; a late old decode cannot replace its image.
+    val bitmap by key(uri, resolver) {
+        produceState<Bitmap?>(null) {
+            value = withContext(Dispatchers.IO) {
+                val job = currentCoroutineContext()
+                decodeProduceBitmap(uri, { resolver.openInputStream(it) }, job::ensureActive)
+            }
         }
     }
     Box(modifier.clearAndSetSemantics { contentDescription = if (bitmap == null) "$description · illustration placeholder" else description }) {

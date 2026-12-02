@@ -108,7 +108,7 @@ class ManagedScanImagePublicationAndroidTest {
         assertArrayEquals(identityBytes, record(image).readBytes())
     }
 
-    @Test fun existingProduceImageRendererReadsPublishedUriWithoutUiChanges() = runBlocking {
+    @Test fun existingProduceImageRendererReadsPublishedUriWithoutUiChanges(): Unit = runBlocking {
         val uri = success(publication().publish(imported()))
         compose.setContent {
             CompositionLocalProvider(LocalContext provides isolated) {

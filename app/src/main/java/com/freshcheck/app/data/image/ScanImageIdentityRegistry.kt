@@ -60,7 +60,7 @@ internal class ScanImageIdentityRegistry(
         return decode(bytes, reference)
     }
 
-    /** Caller serializes local publication; atomic no-replace linking also protects competing writers. */
+    /** All immutable publishers join the permanent OS lock protocol across instances/processes. */
     fun register(image: ManagedScanImage, checkActive: () -> Unit): String {
         val uri = reference(image)
         lookup(uri, checkActive)?.let {
@@ -82,7 +82,7 @@ internal class ScanImageIdentityRegistry(
         checkActive()
         val destination = child(root, "${image.id}.identity")
         try {
-            files.publish(part, destination)
+            files.publish(part, destination, root.parentFile!!)
         } catch (_: FileAlreadyExistsException) {
             if (lookup(uri, checkActive) != image)
                 fail(ScanImageError.IdentityConflict, "A competing identity publication conflicts.")
@@ -165,5 +165,7 @@ internal open class IdentityRegistryFiles {
     open fun createPart(root: File): File = Files.createTempFile(root.toPath(), ".register-", ".part").toFile()
     open fun input(file: File): InputStream = FileInputStream(file)
     open fun output(file: File): FileOutputStream = FileOutputStream(file)
-    open fun publish(part: File, destination: File) { Files.createLink(destination.toPath(), part.toPath()) }
+    open fun publish(part: File, destination: File, applicationFiles: File) {
+        ScanFilePublication.retainAndPublish(part, destination, applicationFiles, 2048)
+    }
 }

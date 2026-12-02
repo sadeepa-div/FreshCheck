@@ -85,7 +85,7 @@ class InternalScanImageStoreAndroidTest {
         assertTrue(managedFiles().isEmpty())
     }
 
-    @Test fun byteAndDecodedDimensionLimitsAreEnforcedBeforeFinalization() = runBlocking {
+    @Test fun byteAndDecodedDimensionLimitsAreEnforcedBeforeFinalization(): Unit = runBlocking {
         val original = bytes()
         val borrowed = source(original)
         failure(store(ScanImageConfig(maxBytes = original.size - 1L)).importImage(request(borrowed)), ScanImageError.TooLarge)

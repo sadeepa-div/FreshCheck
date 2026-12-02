@@ -22,8 +22,9 @@ class InternalScanImageStoreTest {
         decoder: ScanImageInspector = ScanImageInspector { _, _, _ -> true },
         config: ScanImageConfig = ScanImageConfig(),
         access: ScanImageFiles = ScanImageFiles(),
-        ids: () -> String = { UUID.randomUUID().toString() }
-    ) = InternalScanImageStore({ base }, opener, decoder, config, access, newId = ids)
+        ids: () -> String = { UUID.randomUUID().toString() },
+        diagnostic: (String, Throwable) -> Unit = { _, _ -> }
+    ) = InternalScanImageStore({ base }, opener, decoder, config, access, newId = ids, diagnostic = diagnostic)
     private fun request(uri: String = "content://isolated/photo.jpg") = ImageImportRequest(uri, "request")
     private fun <T> success(result: ScanImageResult<T>): T {
         assertTrue(result.toString(), result is ScanImageResult.Success)
@@ -144,9 +145,28 @@ class InternalScanImageStoreTest {
         failure(store(access = badWrite).importImage(request()), ScanImageError.StorageFailure)
         assertNoFiles()
         val badPublish = object : ScanImageFiles() {
-            override fun publish(temporary: File, destination: File) { throw UnsupportedOperationException("no links") }
+            override fun publish(temporary: File, destination: File, applicationFiles: File) { throw UnsupportedOperationException("no links") }
         }
         failure(store(access = badPublish).importImage(request()), ScanImageError.StorageFailure)
+        assertNoFiles()
+    }
+
+    @Test fun selinuxStylePublicationDenialKeepsTypedFailureAndOriginalCauseOutOfUiText() = runBlocking {
+        val cause = IOException("synthetic link errno")
+        val denied = java.nio.file.FileSystemException("/private/staging", "/private/final", "Permission denied").apply {
+            initCause(cause)
+        }
+        var diagnostic: Throwable? = null
+        val files = object : ScanImageFiles() {
+            override fun publish(temporary: File, destination: File, applicationFiles: File) { throw denied }
+        }
+        val result = store(access = files, diagnostic = { boundary, failure ->
+            assertEquals("Image import", boundary); diagnostic = failure
+        }).importImage(request()) as ScanImageResult.Failure
+        assertEquals(ScanImageError.StorageFailure, result.error)
+        assertSame(denied, diagnostic)
+        assertSame(cause, diagnostic!!.cause)
+        assertFalse(result.message.contains("/private"))
         assertNoFiles()
     }
 
@@ -275,7 +295,7 @@ class InternalScanImageStoreTest {
         val result = store(access = failingCleanup).importImage(request()) as ScanImageResult.Success
         assertEquals(setOf(ScanImageWarning.TemporaryCleanupPending), result.warnings)
         assertArrayEquals(jpeg, success(store().read(result.value) { it.readBytes() }))
-        assertEquals(2, contents().size) // Part alias plus final; no automatic sweep is implemented.
+        assertEquals(1, contents().size) // Atomic move consumed this import's part; final bytes remain.
     }
 
     @Test fun failedImportAlsoReportsIncompleteTemporaryCleanup() = runBlocking {

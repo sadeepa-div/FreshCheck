@@ -24,7 +24,8 @@ internal data class ScannerSaveState(
     val input: ManagedScanSave? = null,
     val result: ManagedScanSaveResult? = null,
     val recovery: ScanRestartReconciliation? = null,
-    val exactRecovery: ManagedScanReconciliation? = null
+    val exactRecovery: ManagedScanReconciliation? = null,
+    val imageError: ScanImageError? = null
 )
 
 /** Production save delegates ONLY to the existing accepted-owner coordinator, never a DAO/callback. */
@@ -247,8 +248,10 @@ internal class RealScanPersistenceBridge(
                 null
             }
             is ScanImageResult.Failure -> {
-                update(id, if (uncertain || temporaryCleanupPending) ScannerSavePhase.ReconciliationRequired else ScannerSavePhase.Failed,
-                    "$boundary failed: $message No Room success confirmed; evidence retained.")
+                replace(id) { it.copy(
+                    phase = if (uncertain || temporaryCleanupPending) ScannerSavePhase.ReconciliationRequired else ScannerSavePhase.Failed,
+                    message = "$boundary failed: $message No Room success confirmed. Any surviving persistence evidence is kept; the temporary source may no longer be available.",
+                    imageError = error) }
                 null
             }
         }

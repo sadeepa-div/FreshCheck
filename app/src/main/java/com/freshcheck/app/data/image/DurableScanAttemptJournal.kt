@@ -13,13 +13,14 @@ import java.nio.file.attribute.BasicFileAttributes
 internal class DurableScanAttemptJournal(
     private val applicationFiles: () -> File,
     private val files: ScanAttemptFiles = ScanAttemptFiles(),
-    private val io: CoroutineDispatcher = Dispatchers.IO
+    private val io: CoroutineDispatcher = Dispatchers.IO,
+    private val diagnostic: (String, Throwable) -> Unit = { _, _ -> }
 ) : ScanAttemptStore {
     companion object {
         const val DIRECTORY = "scan_save_attempts_v1"
         fun create(context: Context): DurableScanAttemptJournal {
             val app = context.applicationContext
-            return DurableScanAttemptJournal({ app.filesDir })
+            return DurableScanAttemptJournal({ app.filesDir }, diagnostic = scanFileDiagnostics(app))
         }
     }
 
@@ -137,8 +138,12 @@ internal class DurableScanAttemptJournal(
                 if (name.startsWith(".$prefix-")) staging += checked
             }
             val committed = child(directory, "$prefix.record")
-            if (attributes(committed) != null && staging.any { !Files.isSameFile(it.toPath(), committed.toPath()) })
-                throw UnsafeAttemptPath() // Preserve contradictory/unpublished evidence; never silently ignore it.
+            if (attributes(committed) != null) {
+                val bytes = read(committed) ?: throw IOException("Attempt evidence disappeared.")
+                // New publications retain independent synced copies; legacy hard-link aliases also
+                // compare equal. Every part is bounded/read, and ANY differing/partial part blocks use.
+                if (staging.any { read(it)?.contentEquals(bytes) != true }) throw UnsafeAttemptPath()
+            }
         }
     }
     private fun read(file: File): ByteArray? {
@@ -167,7 +172,7 @@ internal class DurableScanAttemptJournal(
             checkActive(); it.write(bytes); it.fd.sync()
         }
         checkActive()
-        files.publish(part, child(directory, "$kind.record"))
+        files.publish(part, child(directory, "$kind.record"), applicationFiles().canonicalFile)
         // Keep ALL staging files, even after success, cancellation, or failure.
     }
     private fun attributes(file: File): BasicFileAttributes? = try {
@@ -183,7 +188,13 @@ internal class DurableScanAttemptJournal(
         val context = currentCoroutineContext()
         runInterruptible {
             active.set { context.ensureActive() }
-            try { checkActive(); block().also { checkActive() } } finally { active.remove() }
+            try { checkActive(); block().also { checkActive() } }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) {
+                checkActive()
+                diagnostic("Attempt journal", failure)
+                throw failure
+            } finally { active.remove() }
         }
     }
     private class UnsafeAttemptPath : IOException("Unsafe attempt evidence path.")
@@ -196,5 +207,7 @@ internal open class ScanAttemptFiles {
     open fun output(file: File): FileOutputStream = FileOutputStream(file)
     open fun input(file: File): InputStream = FileInputStream(file)
     open fun entries(directory: File): java.nio.file.DirectoryStream<java.nio.file.Path> = Files.newDirectoryStream(directory.toPath())
-    open fun publish(part: File, destination: File) { Files.createLink(destination.toPath(), part.toPath()) }
+    open fun publish(part: File, destination: File, applicationFiles: File) {
+        ScanFilePublication.retainAndPublish(part, destination, applicationFiles, ScanAttemptCodec.MAX_RECORD_BYTES)
+    }
 }

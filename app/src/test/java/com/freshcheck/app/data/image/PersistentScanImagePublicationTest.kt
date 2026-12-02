@@ -153,7 +153,7 @@ class PersistentScanImagePublicationTest {
 
     @Test fun failedFinalizationPreservesStagingAndCanBeRetriedWithoutInventingRegistration() = runBlocking {
         val files = object : IdentityRegistryFiles() {
-            override fun publish(part: File, destination: File) { throw IOException("Synthetic link failure") }
+            override fun publish(part: File, destination: File, applicationFiles: File) { throw IOException("Synthetic link failure") }
         }
         failure(publisher(records = registry(files)).publish(image), ScanImageError.IdentityUnavailable)
         assertFalse(record().exists())
@@ -175,8 +175,8 @@ class PersistentScanImagePublicationTest {
 
     @Test fun cancellationAfterCommitCanBeReconciledByExactIdempotentRetry() = runBlocking {
         val files = object : IdentityRegistryFiles() {
-            override fun publish(part: File, destination: File) {
-                super.publish(part, destination)
+            override fun publish(part: File, destination: File, applicationFiles: File) {
+                super.publish(part, destination, applicationFiles)
                 throw CancellationException("Synthetic cancellation after commit")
             }
         }
@@ -188,7 +188,7 @@ class PersistentScanImagePublicationTest {
 
     @Test fun storageFullIsReportedWithoutRemovingStagedEvidence() = runBlocking {
         val files = object : IdentityRegistryFiles() {
-            override fun publish(part: File, destination: File) { throw IOException("Synthetic quota failure") }
+            override fun publish(part: File, destination: File, applicationFiles: File) { throw IOException("Synthetic quota failure") }
         }
         val owner = PersistentScanImagePublication(Images(), registry(files), storageFull = { true })
         failure(owner.publish(image), ScanImageError.InsufficientStorage)

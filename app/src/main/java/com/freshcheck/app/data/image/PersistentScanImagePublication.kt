@@ -14,7 +14,8 @@ class PersistentScanImagePublication internal constructor(
     private val images: ScanImageStore,
     private val registry: ScanImageIdentityRegistry,
     private val io: CoroutineDispatcher = Dispatchers.IO,
-    private val storageFull: (IOException) -> Boolean = { false }
+    private val storageFull: (IOException) -> Boolean = { false },
+    private val diagnostic: (String, Throwable) -> Unit = { _, _ -> }
 ) : ScanImageUriPublisher, ScanImageReferenceResolver {
     companion object {
         private val publication = Mutex()
@@ -22,7 +23,8 @@ class PersistentScanImagePublication internal constructor(
         fun create(context: Context): PersistentScanImagePublication {
             val app = context.applicationContext
             return PersistentScanImagePublication(InternalScanImageStore.create(app),
-                ScanImageIdentityRegistry({ app.filesDir }, authority(app)), storageFull = ::androidStorageFull)
+                ScanImageIdentityRegistry({ app.filesDir }, authority(app)), storageFull = ::androidStorageFull,
+                diagnostic = scanFileDiagnostics(app))
         }
     }
 
@@ -45,6 +47,7 @@ class PersistentScanImagePublication internal constructor(
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) {
             currentCoroutineContext().ensureActive()
+            diagnostic("Identity publication", failure)
             ScanImageResult.Failure(when {
                 failure is ImageStoreFailure -> failure.code
                 failure is SecurityException -> ScanImageError.PermissionDenied

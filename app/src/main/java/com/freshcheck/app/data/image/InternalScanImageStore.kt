@@ -22,7 +22,8 @@ class InternalScanImageStore internal constructor(
     private val files: ScanImageFiles = ScanImageFiles(),
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val newId: () -> String = { UUID.randomUUID().toString() },
-    private val storageFull: (IOException) -> Boolean = { false }
+    private val storageFull: (IOException) -> Boolean = { false },
+    private val diagnostic: (String, Throwable) -> Unit = { _, _ -> }
 ) : ScanImageStore {
     companion object {
         const val DIRECTORY = "scan_images_v1"
@@ -30,7 +31,8 @@ class InternalScanImageStore internal constructor(
         fun create(context: Context, config: ScanImageConfig = ScanImageConfig()): InternalScanImageStore {
             val app = context.applicationContext
             return InternalScanImageStore({ app.filesDir }, AndroidScanImageSource(app.contentResolver),
-                AndroidScanImageInspector(), config, storageFull = ::androidStorageFull)
+                AndroidScanImageInspector(), config, storageFull = ::androidStorageFull,
+                diagnostic = scanFileDiagnostics(app))
         }
     }
 
@@ -98,7 +100,7 @@ class InternalScanImageStore internal constructor(
                     val destination = ownedPath(root, reference)
                     try {
                         // Atomic new directory entry for complete, synced bytes; NEVER replaces a file.
-                        files.publish(candidate, destination)
+                        files.publish(candidate, destination, root.parentFile!!)
                         completed = reference
                     } catch (_: FileAlreadyExistsException) {
                         // A collision gets another ID, never an overwrite.
@@ -126,6 +128,7 @@ class InternalScanImageStore internal constructor(
                     files.removeTemporary(part)
                 } catch (cleanup: Exception) {
                     cleanupPending = true
+                    diagnostic("Image staging cleanup", cleanup)
                     primary?.addSuppressed(cleanup)
                 }
             }
@@ -234,6 +237,7 @@ class InternalScanImageStore internal constructor(
     }
 
     private fun errorResult(failure: Exception, fallback: ScanImageError): ScanImageResult.Failure {
+        diagnostic(if (fallback == ScanImageError.StorageFailure) "Image import" else "Managed image read", failure)
         val code = when {
             failure is ImageStoreFailure -> failure.code
             failure is SecurityException -> ScanImageError.PermissionDenied
@@ -261,6 +265,8 @@ class InternalScanImageStore internal constructor(
 internal open class ScanImageFiles {
     open fun createTemporary(root: File): File = Files.createTempFile(root.toPath(), ".import-", ".part").toFile()
     open fun output(file: File): FileOutputStream = FileOutputStream(file)
-    open fun publish(temporary: File, destination: File) { Files.createLink(destination.toPath(), temporary.toPath()) }
+    open fun publish(temporary: File, destination: File, applicationFiles: File) {
+        ScanFilePublication.move(temporary, destination, applicationFiles)
+    }
     open fun removeTemporary(file: File) { Files.deleteIfExists(file.toPath()) }
 }

@@ -160,7 +160,7 @@ class DurableScanAttemptJournalTest {
     @Test fun failedFinalizationLeavesStagingUntouchedAndNoMutationPermit() = runBlocking {
         enroll()
         val files = object : ScanAttemptFiles() {
-            override fun publish(part: File, destination: File) { throw IOException("Synthetic unsupported hard link") }
+            override fun publish(part: File, destination: File, applicationFiles: File) { throw IOException("Synthetic unsupported hard link") }
         }
         assertTrue(journal(files).claim(input) is ScanAttemptClaim.Blocked)
         val before = snapshot()
@@ -182,8 +182,8 @@ class DurableScanAttemptJournalTest {
     @Test fun cancellationAfterIntentPublicationLeavesRecordedBlockingEvidence() = runBlocking {
         enroll()
         val files = object : ScanAttemptFiles() {
-            override fun publish(part: File, destination: File) {
-                super.publish(part, destination)
+            override fun publish(part: File, destination: File, applicationFiles: File) {
+                super.publish(part, destination, applicationFiles)
                 throw CancellationException("Synthetic lost publication acknowledgement")
             }
         }
@@ -238,6 +238,27 @@ class DurableScanAttemptJournalTest {
         assertTrue(journal().claim(input) is ScanAttemptClaim.Blocked)
         assertEquals(before, snapshot())
     }
+    @Test fun newIndependentStagingCopiesAndLegacyHardLinkAliasesBothRemainReadable() = runBlocking {
+        enroll()
+        val part = directory().listFiles()!!.single { it.name.endsWith(".part") }
+        assertFalse(java.nio.file.Files.isSameFile(part.toPath(), leaseFile().toPath()))
+        assertArrayEquals(part.readBytes(), leaseFile().readBytes())
+        java.nio.file.Files.createLink(File(directory(), ".lease-legacy.part").toPath(), leaseFile().toPath())
+        assertEquals(ScanAttemptEvidence.Ready(input.lease), journal().inspect(input.lease.requestId))
+        assertTrue(journal().claim(input) is ScanAttemptClaim.Granted)
+        assertTrue(journal().inspect(input.lease.requestId) is ScanAttemptEvidence.Recorded)
+        assertTrue(journal().claim(input) is ScanAttemptClaim.Blocked)
+    }
+
+    @Test fun equalIndependentIntentStagingDoesNotAuthorizeReplay() = runBlocking {
+        enroll(); journal().claim(input)
+        File(intentFile().parentFile, ".intent-equal.part").writeBytes(intentFile().readBytes())
+        val before = snapshot()
+        assertTrue(journal().inspect(input.lease.requestId) is ScanAttemptEvidence.Recorded)
+        assertTrue(journal().claim(input) is ScanAttemptClaim.Blocked)
+        assertEquals(before, snapshot())
+    }
+
     @Test fun inspectionOfRecordedEvidenceDoesNotChangeAnyFile() = runBlocking {
         enroll(); journal().claim(input)
         val before = snapshot()
